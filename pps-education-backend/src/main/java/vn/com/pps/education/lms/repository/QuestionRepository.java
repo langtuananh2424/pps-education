@@ -50,15 +50,23 @@ public interface QuestionRepository extends JpaRepository<Question, Long> {
      * Bổ sung 2026-11-18, đã xác nhận với người dùng — liệt kê toàn bộ groupKey còn thuộc diện migration
      * (xem QuestionBankMigrationService), theo đúng thứ tự tạo nhóm (groupKey FILL_IN_BLANK cũ luôn có
      * tiền tố timestamp tăng dần, nhưng sort theo MIN(id) cho chắc chắn đúng thứ tự tài liệu gốc).
+     *
+     * Bổ sung tham số `curriculumId` (2026-11-28, đã xác nhận với người dùng — sửa lại từ
+     * `questionBankId` ban đầu: mỗi Ngân hàng câu hỏi ở đây chỉ ứng với 1 LESSON, không phải cả 1
+     * khối/sách — lọc theo đúng `curriculum_id` mới phủ hết TOÀN BỘ Unit/Lesson của 1 khối/chương
+     * trình trong 1 lần gọi) — cho phép chạy migration CHỈ cho ĐÚNG 1 khối thay vì toàn hệ thống cùng
+     * lúc, giảm rủi ro khi chạy thật trên production. `null` = giữ hành vi cũ (toàn hệ thống).
      */
     @Query("""
             select q.groupKey from Question q
             where q.questionType = :questionType and q.groupKey is not null and q.status = :status
+              and (:curriculumId is null or q.questionBank.curriculum.id = :curriculumId)
             group by q.groupKey
             order by min(q.id) asc
             """)
     List<String> findDistinctGroupKeysByQuestionTypeAndStatus(@Param("questionType") Question.QuestionType questionType,
-                                                                @Param("status") Question.Status status);
+                                                                @Param("status") Question.Status status,
+                                                                @Param("curriculumId") Long curriculumId);
 
     /**
      * Bổ sung 2026-10-19 (đã xác nhận với người dùng khi review hiệu năng trang "Ngân hàng câu hỏi")
