@@ -348,6 +348,23 @@ function isBlankOnlyContent(content: string | null | undefined): boolean {
   return (content ?? "").replace(/[\d.)_\s]/g, "") === "";
 }
 
+/**
+ * Bổ sung ngoài SDD gốc, đã xác nhận với người dùng 2026-11-18 (mirror ExerciseStudentPreviewModal.tsx
+ * bên admin) — câu trắc nghiệm soạn bằng CKE thường chỉ có 1 đoạn dẫn ĐƠN GIẢN (đúng 1 thẻ <p> duy
+ * nhất) — GV phản hồi ép xuống dòng riêng với số câu làm đề trông rời rạc, muốn "Câu 1: Before a
+ * school..." liền 1 dòng như câu chữ thường. Bóc đúng 1 lớp <p>...</p> bọc ngoài khi nội dung đủ đơn
+ * giản (không còn thẻ khối nào khác bên trong) — dạng phức tạp hơn (bảng/ảnh/nhiều đoạn) giữ nguyên
+ * bố cục xuống dòng cũ.
+ */
+function unwrapSimpleInlineHtml(html: string): string | null {
+  const trimmed = html.trim();
+  const match = trimmed.match(/^<p[^>]*>([\s\S]*)<\/p>$/i);
+  if (!match) return null;
+  const inner = match[1];
+  if (/<(p|div|table|ul|ol|img|audio|hr)[\s/>]/i.test(inner)) return null;
+  return inner;
+}
+
 /** Bổ sung 2026-08-28 — chia mảng thành các hàng cố định `size` phần tử, dùng để dựng bảng hộp từ vựng (wordBox). */
 function chunkArray<T>(items: T[], size: number): T[][] {
   const rows: T[][] = [];
@@ -1204,6 +1221,7 @@ export default function TakeExerciseModal({ item, onClose }: TakeExerciseModalPr
                   tapescriptSlot={tapescriptSlot}
                   listeningProgress={listeningProgress}
                   onListeningEnded={handleListeningEnded}
+                  hideHeader={questions.length === 1}
                 />
               ) : (
                 <QuestionBlock
@@ -1226,6 +1244,7 @@ export default function TakeExerciseModal({ item, onClose }: TakeExerciseModalPr
                   tapescriptSlot={tapescriptSlot}
                   listeningProgress={listeningProgress}
                   onListeningEnded={handleListeningEnded}
+                  hideHeader={questions.length === 1}
                 />
                 )}
               </React.Fragment>
@@ -1390,11 +1409,14 @@ export function QuestionBlock({
   forcedListening,
   tapescriptSlot,
   listeningProgress,
-  onListeningEnded
+  onListeningEnded,
+  hideHeader = false
 }: {
   question: ExerciseQuestionResponse;
   /** V150 — số thứ tự hiển thị override (dùng khi ghép nhiều Bài vào 1 màn liên tục, xem BatchTakeExerciseModal) — mặc định question.displayOrder như cũ. */
   displayNumber?: number;
+  /** Bổ sung 2026-11-27 — xem Javadoc hideHeader ở admin QuestionPreview.tsx: ẩn nhãn "Câu N"/điểm khi đây là câu DUY NHẤT của cả Bài (modal đã có tiêu đề "Ex. ..." riêng rồi). */
+  hideHeader?: boolean;
   answer: StudentAnswerResponse | undefined;
   readOnly: boolean;
   saving: boolean;
@@ -1475,13 +1497,15 @@ export function QuestionBlock({
          * loại khác — hiện lại y nguyên ở đây thành ra lặp NGUYÊN VĂN cả đoạn 2 lần (1 lần thô không
          * tương tác, 1 lần có ô điền thật). Ẩn hẳn span nội dung cho riêng WORD_BANK, chỉ giữ số thứ tự.
          */}
-        <p className="text-sm sm:text-base lg:text-lg font-normal text-ink">
+        <p className="text-sm sm:text-base lg:text-lg font-bold text-ink">
           {question.questionType !== "WORD_BANK" && !question.groupKey && question.structuredContent?.instruction && (
             <span className="block text-base sm:text-lg italic font-bold text-muted whitespace-pre-line mb-2">{renderRichText(question.structuredContent.instruction)}</span>
           )}
-          <span className="block text-muted text-xs sm:text-sm uppercase tracking-wider mb-1">
-            {t("takeExercise.question.numberPrefix", { number: question.displayNumberLabel ?? displayNumber ?? question.displayOrder })}
-          </span>
+          {!hideHeader && (
+            <span className="block text-muted text-xs sm:text-sm uppercase tracking-wider mb-1">
+              {t("takeExercise.question.numberPrefix", { number: question.displayNumberLabel ?? displayNumber ?? question.displayOrder })}
+            </span>
+          )}
           {question.questionType !== "WORD_BANK" && (
             <RichQuestionContent content={question.questionContent} className="text-base sm:text-base lg:text-lg whitespace-pre-line" />
           )}
@@ -1547,7 +1571,7 @@ export function QuestionBlock({
                 <div className="w-full aspect-[4/3] bg-white flex items-center justify-center overflow-hidden">
                   <img src={c.imageUrl ?? undefined} alt={c.content} className="max-w-full max-h-full object-contain" />
                 </div>
-                <span className="flex items-center justify-between gap-1 px-2 py-1.5 text-xs sm:text-sm font-bold">
+                <span className="flex items-center justify-between gap-1 px-2 py-1.5 text-xs sm:text-sm font-medium">
                   <span>
                     <span className={`${labelClass} mr-1`}>{c.choiceLabel}.</span>
                     {hasMeaningfulChoiceCaption(c.choiceLabel, c.content) && renderRichText(c.content)}
@@ -1580,7 +1604,7 @@ export function QuestionBlock({
                 type="button"
                 disabled={readOnly || saving}
                 onClick={() => toggleChoice(c.id)}
-                className={`w-full text-left text-sm sm:text-base lg:text-lg font-bold px-3 py-2.5 sm:px-4 sm:py-3 rounded-xl border transition-colors flex items-center justify-between gap-2 ${stateClass} disabled:cursor-default`}
+                className={`w-full text-left text-sm sm:text-base lg:text-lg font-medium px-3 py-2.5 sm:px-4 sm:py-3 rounded-xl border transition-colors flex items-center justify-between gap-2 ${stateClass} disabled:cursor-default`}
               >
                 <span>
                   <span className={`${labelClass} mr-1.5`}>{c.choiceLabel}.</span>
@@ -2347,11 +2371,19 @@ export function GridQuestionGroup({
   forcedListening,
   tapescriptSlot,
   listeningProgress,
-  onListeningEnded
+  onListeningEnded,
+  hideHeader = false
 }: {
   block: Extract<RenderBlock, { type: "grid" }>;
   /** V150 — số thứ tự câu ĐẦU TIÊN của nhóm (dùng khi ghép nhiều Bài, xem QuestionBlock#displayNumber) — mặc định q.displayOrder như cũ khi không truyền. */
   startNumber?: number;
+  /**
+   * Bổ sung 2026-11-27, đã xác nhận với người dùng qua ảnh chụp — nhóm (groupKey) chỉ còn ĐÚNG 1 câu
+   * WORD_BANK+HTML là TOÀN BỘ nội dung của Bài (VD gộp "Ex. 2" Phần A+B thành 1 câu) thì nhãn "Câu N"
+   * trở nên vô nghĩa (nội dung tự có tiêu đề "Ex. ..." + tự đánh số 1-20 riêng theo đúng sách) — ẩn hẳn
+   * nhãn số cho đúng câu đó khi true (caller tự tính questions.length===1 rồi truyền xuống).
+   */
+  hideHeader?: boolean;
   answersByQuestion: Map<number, StudentAnswerResponse>;
   readOnly: boolean;
   savingQuestionId: number | null;
@@ -2401,7 +2433,7 @@ export function GridQuestionGroup({
   // Đoạn văn đã hiện gần nhất trong khối — dùng để chỉ hiện thêm đoạn văn của phần sau khi nó khác.
   let lastPassage: string | null = block.referencePassage ?? null;
   return (
-    <div className="border border-line/60 rounded-[16px] p-4 sm:p-5 lg:p-6 space-y-3 lg:space-y-4">
+    <div className={hideHeader ? "space-y-3 lg:space-y-4" : "border border-line/60 rounded-[16px] p-4 sm:p-5 lg:p-6 space-y-3 lg:space-y-4"}>
       {/* V3 2026-09-04 — xem Javadoc parsePassageParagraphs: mỗi đoạn hiện tên nhân vật thành dòng tiêu
           đề in đậm riêng (khớp đúng hình thức đề giấy gốc), nội dung đoạn tự ngắt dòng theo khung. */}
       {block.referencePassage && isCkeditorHtml(block.referencePassage) ? (
@@ -2562,8 +2594,11 @@ export function GridQuestionGroup({
           // WordBankBlock bên dưới tự render questionContent làm chính văn bản tương tác (mirror
           // QuestionBlock#WORD_BANK ở trên) — hiện lại nguyên văn ở đây sẽ bị lặp cả đoạn 2 lần.
           const hideContentText = isWordBankRow || (isSharedImageGroup && isBlankOnlyContent(q.questionContent));
-          // Phần soạn bằng CKEditor5 trong bài nhiều phần (VD "Ex. 3" A/B) — nội dung HTML tự mang tiêu đề
-          // phần + đánh số riêng như đề giấy, nên không gắn thêm số thứ tự của khối phía trước.
+          // Sửa lại 2026-11-17, đã xác nhận với người dùng — BỎ quy tắc cũ "bài nhiều phần GV tự gõ
+          // số, hệ thống ẩn số tự động" (gây khó: GV phải tự quản lý số qua đường kẻ ngang, dùng nút
+          // danh sách CKE thì số lại tự reset về 1 ở mỗi phần — không nhanh hơn, không giống cách các
+          // hệ thống khác làm). Giờ MỌI câu đều hiện số tự động (displayOrder), kể cả content là HTML
+          // (CKE/đồng bộ dữ liệu cũ) hay chữ thường — không còn ngoại lệ theo groupKey nào.
           const isHtmlRow = isCkeditorHtml(q.questionContent);
           // Đoạn văn riêng của phần sau (VD phần B cũng là "Lựa chọn trong câu") — khối chỉ hiện sẵn đoạn
           // văn của câu đầu tiên ở trên cùng.
@@ -2588,18 +2623,52 @@ export function GridQuestionGroup({
                 </div>
               )}
             <div className="py-2.5 lg:py-3.5 space-y-2">
-              <div className="flex items-center gap-2 flex-wrap">
-                {isHtmlRow ? (
-                  !isWordBankRow && (
-                    <RichQuestionContent content={q.questionContent} className="flex-1 min-w-[160px] text-base sm:text-base lg:text-lg text-ink" />
-                  )
-                ) : (
-                  <span className="text-base sm:text-base lg:text-lg font-normal text-ink flex-1 min-w-[160px]">
+              {isHtmlRow ? (
+                <div className="flex items-start justify-between gap-2 flex-wrap">
+                  {/* Fix bug thật 2026-11-18 (đã xác nhận với người dùng qua ảnh chụp — câu WORD_BANK
+                      trong 1 khối (groupKey) mất hẳn nhãn "Câu N", dù nội dung/ô trả lời vẫn hiện đủ ở
+                      CkeditorWordBankAnswer bên dưới) — `hideContentText` luôn true với WORD_BANK (để
+                      KHÔNG lặp nội dung đầy đủ ở đây, đã đúng), nhưng nhánh cũ gộp chung điều kiện đó
+                      với việc ẩn LUÔN cả nhãn số — tách riêng: vẫn ẩn nội dung lặp, nhưng vẫn hiện số. */}
+                  {isWordBankRow ? (
+                    hideHeader ? null : (
+                      <span className="block text-muted text-xs sm:text-sm uppercase tracking-wider mb-1">
+                        {t("takeExercise.question.numberPrefix", {
+                          number: q.displayNumberLabel ?? (startNumber != null ? startNumber + qIndex : q.displayOrder)
+                        })}
+                      </span>
+                    )
+                  ) : (
+                    !hideContentText && (() => {
+                    const inlineHtml = unwrapSimpleInlineHtml(q.questionContent);
+                    const number = q.displayNumberLabel ?? (startNumber != null ? startNumber + qIndex : q.displayOrder);
+                    return inlineHtml != null ? (
+                      <span className="flex-1 min-w-[160px] text-base sm:text-base lg:text-lg text-ink">
+                        <span className="font-bold text-muted mr-1">{t("takeExercise.question.numberPrefix", { number })}</span>
+                        <span className="ck-content" dangerouslySetInnerHTML={{ __html: inlineHtml }} />
+                      </span>
+                    ) : (
+                      // Nội dung CKE nhiều khối (bảng/ảnh/nhiều đoạn) — không ép chung 1 dòng với số
+                      // được (vỡ bố cục): số là 1 dòng nhãn nhỏ riêng, nội dung xuống dòng ngay dưới.
+                      <div className="flex-1 min-w-[160px]">
+                        <span className="block text-muted text-xs sm:text-sm uppercase tracking-wider mb-1">
+                          {t("takeExercise.question.numberPrefix", { number })}
+                        </span>
+                        <RichQuestionContent content={q.questionContent} className="text-base sm:text-base lg:text-lg text-ink" />
+                      </div>
+                    );
+                  })()
+                  )}
+                  {isLockedCarriedOver(answer) && <CarriedOverBadge forced={forcedListening} />}
+                </div>
+              ) : (
+                <div className="flex items-center gap-2 flex-wrap">
+                  <span className="text-base sm:text-base lg:text-lg font-bold text-ink flex-1 min-w-[160px]">
                     {q.displayNumberLabel ?? (startNumber != null ? startNumber + qIndex : q.displayOrder)}.{!hideContentText && <> {renderRichText(q.questionContent)}</>}
                   </span>
-                )}
-                {isLockedCarriedOver(answer) && <CarriedOverBadge forced={forcedListening} />}
-              </div>
+                  {isLockedCarriedOver(answer) && <CarriedOverBadge forced={forcedListening} />}
+                </div>
+              )}
 
               {/*
                * Bổ sung 2026-08-28 (đã xác nhận với người dùng) — ảnh minh họa RIÊNG từng câu trong 1
@@ -2646,7 +2715,7 @@ export function GridQuestionGroup({
                             <div className="w-full aspect-[4/3] bg-white flex items-center justify-center overflow-hidden">
                               <img src={c.imageUrl ?? undefined} alt={c.content} className="max-w-full max-h-full object-contain" />
                             </div>
-                            <span className="flex items-center justify-between gap-1 px-2 py-1.5 text-xs sm:text-sm font-bold">
+                            <span className="flex items-center justify-between gap-1 px-2 py-1.5 text-xs sm:text-sm font-medium">
                               <span>
                                 <span className={`${labelClass} mr-1`}>{c.choiceLabel}.</span>
                                 {hasMeaningfulChoiceCaption(c.choiceLabel, c.content) && renderRichText(c.content)}
@@ -2678,7 +2747,7 @@ export function GridQuestionGroup({
                           type="button"
                           disabled={rowReadOnly || saving}
                           onClick={() => onChoiceToggle(q.questionId, nextChoiceSelection(q.questionType, selected, c.id, q.multipleAnswerRequiredCount ?? Infinity))}
-                          className={`w-full text-left text-sm sm:text-base font-bold px-3 py-2 rounded-xl border transition-colors flex items-center justify-between gap-2 ${stateClass} disabled:cursor-default`}
+                          className={`w-full text-left text-sm sm:text-base font-medium px-3 py-2 rounded-xl border transition-colors flex items-center justify-between gap-2 ${stateClass} disabled:cursor-default`}
                         >
                           <span>
                             <span className={`${labelClass} mr-1.5`}>{c.choiceLabel}.</span>

@@ -1098,6 +1098,58 @@ export function removeExerciseQuestions(exerciseId: number, exerciseQuestionIds:
 }
 
 /**
+ * Bổ sung ngoài SDD gốc, đã xác nhận với người dùng 2026-11-17 — gộp N câu (Question.id, KHÔNG phải
+ * exerciseQuestionId) đứng riêng trong Bài thành 1 nhóm "bài nhiều phần" (groupKey "multipart-...") để
+ * dùng được "Sửa cả khung". Chỉ gộp được khi Bài còn DRAFT, không câu nào đã có học sinh làm.
+ */
+export function mergeQuestionsIntoMultipartGroup(exerciseId: number, questionIds: number[]): Promise<QuestionResponse[]> {
+  return apiRequest<QuestionResponse[]>(`/exercises/${exerciseId}/questions/merge-multipart`, {
+    method: "POST",
+    body: JSON.stringify({ questionIds })
+  });
+}
+
+/**
+ * Fix bug thật 2026-11-18, đã xác nhận với người dùng — thay thế hoàn toàn cách cũ "gỡ N câu cũ +
+ * gắn M câu mới" bằng N+M lệnh gọi rời rạc (removeExerciseQuestions + addExerciseQuestion lặp, xem
+ * ExerciseAssignPage.tsx#handleGroupUpdated cũ) — 1 lệnh giữa chừng lỗi (thường do vượt tổng điểm Bài)
+ * để lại trạng thái dở dang, và lần sửa SAU lại gỡ nhầm id đã mất nên kẹt vĩnh viễn. Gọi endpoint
+ * atomic này ngay sau khi nội dung "Sửa cả khung" lưu thành công — không cần truyền id câu cũ nào.
+ *
+ * Fix bug thật 2026-11-27 (đã xác nhận với người dùng qua ảnh chụp) — khi "Sửa cả khung" gộp về ĐÚNG
+ * 1 câu, backend tự bỏ groupKey của câu kết quả (xem Javadoc ExamQuestionService#updateCkeditorMultipartQuestions),
+ * nên endpoint này không còn tự tra lại được câu mới theo groupKey cũ nữa — bắt buộc truyền thẳng
+ * `newQuestionIds` (lấy từ kết quả Lưu vừa trả về, xem handleGroupUpdated).
+ */
+export function reattachExerciseQuestionGroup(
+  exerciseId: number,
+  groupKey: string,
+  newQuestionIds: number[]
+): Promise<ExerciseQuestionResponse[]> {
+  return apiRequest<ExerciseQuestionResponse[]>(`/exercises/${exerciseId}/questions/groups/${encodeURIComponent(groupKey)}/reattach`, {
+    method: "POST",
+    body: JSON.stringify(newQuestionIds)
+  });
+}
+
+/** "Sửa cả khung" — lấy lại N câu của 1 nhóm bài nhiều phần để mở CKE. 404/400 nếu groupKey không hợp lệ hoặc không thuộc đề này. */
+export function loadExamCkeditorMultipartGroup(examId: number, groupKey: string): Promise<QuestionResponse[]> {
+  return apiRequest<QuestionResponse[]>(`/exams/${examId}/questions/groups/${encodeURIComponent(groupKey)}/ckeditor-multipart`);
+}
+
+/** "Sửa cả khung" — lưu trữ N câu cũ, tạo lại M câu mới từ HTML vừa sửa, dùng lại đúng groupKey. 400 nếu có câu đã có học sinh làm. */
+export function updateExamCkeditorMultipartQuestions(
+  examId: number,
+  groupKey: string,
+  request: CreateExamCkeditorGroupQuestionRequest
+): Promise<QuestionResponse[]> {
+  return apiRequest<QuestionResponse[]>(`/exams/${examId}/questions/groups/${encodeURIComponent(groupKey)}/ckeditor-multipart`, {
+    method: "PUT",
+    body: JSON.stringify(request)
+  });
+}
+
+/**
  * Bổ sung ngoài SDD gốc, đã xác nhận với người dùng 2026-08-18 — sửa điểm 1 câu hỏi đã gắn vào Bài.
  * Chỉ sửa được khi Bài còn DRAFT; backend chặn nếu tổng điểm vượt quá exercise.totalPoints.
  */

@@ -31,11 +31,15 @@ import {
   listExams,
   listSubTopics,
   listUnits,
+  loadExamCkeditorMultipartGroup,
+  mergeQuestionsIntoMultipartGroup,
   publishExercise,
+  reattachExerciseQuestionGroup,
   removeExerciseQuestion,
   removeExerciseQuestions,
   unassignExamFromClass,
   updateExam,
+  updateExamCkeditorMultipartQuestions,
   updateExercise,
   updateExerciseQuestionPoints
 } from "../api";
@@ -1022,6 +1026,14 @@ function ExerciseRow({
   // (QuestionLockedException), không cần lặp lại điều kiện ở FE.
   const [editingQuestion, setEditingQuestion] = useState<QuestionResponse | null>(null);
   const [loadingEditQuestionId, setLoadingEditQuestionId] = useState<number | null>(null);
+  // "Sửa cả khung" (bài nhiều phần, 2026-11-17, đã xác nhận với người dùng) — mở lại ĐỦ N câu của 1
+  // nhóm groupKey "multipart-..." trong 1 cửa sổ CKE. editingGroupKey giữ groupKey đang sửa để biết
+  // gọi update đúng nhóm + gọi atomic reattach đúng nhóm sau khi Lưu (xem handleGroupUpdated — fix bug
+  // thật 2026-11-18, KHÔNG còn tự nhớ exerciseQuestionId cũ ở FE nữa, backend tự tra theo groupKey).
+  const [editingGroup, setEditingGroup] = useState<QuestionResponse[] | null>(null);
+  const [editingGroupKey, setEditingGroupKey] = useState<string | null>(null);
+  const [loadingEditGroupKey, setLoadingEditGroupKey] = useState<string | null>(null);
+  const [mergingSelected, setMergingSelected] = useState(false);
 
   const handleQuestionEdited = (updated: QuestionResponse) => {
     setQuestions((prev) =>
@@ -1042,6 +1054,81 @@ function ExerciseRow({
       setError(err instanceof ApiError ? err.message : t("assignPage.exerciseRow.loadQuestionForEditFailed"));
     } finally {
       setLoadingEditQuestionId(null);
+    }
+  };
+
+  /**
+   * "Sửa cả khung" — chặn NGAY TỪ BƯỚC MỞ nếu bất kỳ câu nào trong nhóm đã có học sinh làm (backend
+   * tự chặn, trả lỗi rõ) — KHÔNG mở cửa sổ CKE lên để chờ tới lúc Lưu mới báo, đúng yêu cầu đã chốt.
+   */
+  const handleEditGroup = async (groupKey: string) => {
+    setLoadingEditGroupKey(groupKey);
+    setError(null);
+    try {
+      const full = await loadExamCkeditorMultipartGroup(exercise.examId, groupKey);
+      setEditingGroup(full);
+      setEditingGroupKey(groupKey);
+    } catch (err) {
+      setError(err instanceof ApiError ? err.message : "Không mở được nhóm câu hỏi này để sửa.");
+    } finally {
+      setLoadingEditGroupKey(null);
+    }
+  };
+
+  /**
+   * Lưu "Sửa cả khung": fix bug thật 2026-11-18, đã xác nhận với người dùng — TRƯỚC ĐÂY tự gỡ N
+   * exerciseQuestion cũ + gắn lại M câu mới bằng N+M lệnh gọi rời rạc ở chính FE, không atomic (1 lệnh
+   * giữa chừng lỗi — thường do vượt tổng điểm Bài khi GV gõ nhầm "Điểm mỗi câu" — để lại Bài dở dang,
+   * và lần sửa SAU lại gỡ nhầm id đã mất nên kẹt vĩnh viễn). Giờ chỉ gọi 1 lệnh atomic duy nhất
+   * (`reattachExerciseQuestionGroup`, xem Javadoc ExerciseService#reattachMultipartGroupQuestions) —
+   * backend tự tra N câu ACTIVE hiện có của đúng groupKey, không cần FE truyền id câu cũ nào nữa.
+   *
+   * Fix bug thật 2026-11-27 (đã xác nhận với người dùng qua ảnh chụp — Lưu "Sửa cả khung" xong, gắn
+   * lại báo "Không tìm thấy câu hỏi") — khi kết quả chỉ còn ĐÚNG 1 câu, backend tự bỏ groupKey của câu
+   * đó (xem Javadoc ExamQuestionService#updateCkeditorMultipartQuestions), nên không tự tra lại theo
+   * groupKey cũ được nữa. Nhận thẳng `updated` (CKE vừa trả về sau khi Lưu thành công) và truyền ID
+   * CÁC CÂU MỚI xuống thẳng, không để backend tự suy luận lại.
+   */
+  const handleGroupUpdated = async (updated: QuestionResponse[]) => {
+    if (!editingGroupKey) return;
+    setError(null);
+    try {
+      await reattachExerciseQuestionGroup(exercise.id, editingGroupKey, updated.map((q) => q.id));
+      const refreshed = await listExerciseQuestions(exercise.id);
+      setQuestions(refreshed);
+      setEditingGroup(null);
+      setEditingGroupKey(null);
+      showToast("Đã lưu lại nhóm câu hỏi.");
+    } catch (err) {
+      setError(err instanceof ApiError ? err.message : "Lưu nhóm câu hỏi thất bại.");
+    }
+  };
+
+  /**
+   * "Gộp & Sửa chung" — Question.id (không phải exerciseQuestionId) mới gộp được, xem Javadoc backend.
+   * Bổ sung 2026-11-17, đã xác nhận với người dùng — trước đây gộp xong phải tự tìm nút "Sửa cả
+   * khung" riêng ở hàng đầu nhóm mới mở được, giờ gộp xong MỞ LUÔN CKE, bớt 1 bước bấm. Không đổi quy
+   * tắc gộp (vẫn chỉ gộp câu chưa có nhóm, chưa ai làm, đúng loại CKE hỗ trợ) — chỉ nối thêm lệnh gọi.
+   */
+  const handleMergeSelected = async () => {
+    if (!questions || selectedIds.size < 2) return;
+    setMergingSelected(true);
+    setError(null);
+    try {
+      const questionIds = questions.filter((q) => selectedIds.has(q.id)).map((q) => q.questionId);
+      const merged = await mergeQuestionsIntoMultipartGroup(exercise.id, questionIds);
+      const groupKey = merged[0]?.groupKey;
+      const refreshed = await listExerciseQuestions(exercise.id);
+      setQuestions(refreshed);
+      setSelectedIds(new Set());
+      showToast("Đã gộp thành 1 nhóm.");
+      if (groupKey) {
+        await handleEditGroup(groupKey);
+      }
+    } catch (err) {
+      setError(err instanceof ApiError ? err.message : "Gộp nhóm thất bại.");
+    } finally {
+      setMergingSelected(false);
     }
   };
 
@@ -1324,6 +1411,31 @@ function ExerciseRow({
         </Modal>
       )}
 
+      {editingGroup && editingGroupKey && (
+        <Modal
+          open
+          onClose={() => {
+            setEditingGroup(null);
+            setEditingGroupKey(null);
+          }}
+          title={`Sửa cả khung (${editingGroup.length} câu)`}
+          size="xl"
+        >
+          <Suspense fallback={<div className="py-10 text-center text-sm text-slate-400">Đang tải khung soạn...</div>}>
+            <CkeditorWordBankComposer
+              examId={exercise.examId}
+              skillCategoryLabel={editingGroup[0]?.skill ?? "—"}
+              existingGroup={editingGroup}
+              onGroupUpdated={handleGroupUpdated}
+              onCancel={() => {
+                setEditingGroup(null);
+                setEditingGroupKey(null);
+              }}
+            />
+          </Suspense>
+        </Modal>
+      )}
+
       {expanded && (
         <div className="px-5 pb-3.5 pl-11">
           {loading ? (
@@ -1345,22 +1457,62 @@ function ExerciseRow({
                     />
                     {t("assignPage.exerciseRow.selectAll")}
                   </label>
-                  {selectedIds.size > 0 && (
-                    <button
-                      onClick={handleRemoveSelected}
-                      disabled={removingSelected}
-                      className="text-[12px] font-bold text-rose-600 hover:underline disabled:opacity-50 whitespace-nowrap"
-                    >
-                      {removingSelected
-                        ? t("assignPage.exerciseRow.removingSelected")
-                        : t("assignPage.exerciseRow.removeSelectedButton", { count: selectedIds.size })}
-                    </button>
-                  )}
+                  <div className="flex items-center gap-3">
+                    {/* "Gộp thành 1 nhóm" (2026-11-17, đã xác nhận với người dùng) — gộp N câu đứng
+                        riêng (chưa từng nhóm) thành 1 nhóm "bài nhiều phần" để dùng "Sửa cả khung". */}
+                    {selectedIds.size >= 2 && (
+                      <button
+                        onClick={handleMergeSelected}
+                        disabled={mergingSelected}
+                        className="text-[12px] font-bold text-teal-600 hover:underline disabled:opacity-50 whitespace-nowrap"
+                      >
+                        {mergingSelected ? "Đang gộp..." : `Gộp & Sửa chung (${selectedIds.size})`}
+                      </button>
+                    )}
+                    {selectedIds.size > 0 && (
+                      <button
+                        onClick={handleRemoveSelected}
+                        disabled={removingSelected}
+                        className="text-[12px] font-bold text-rose-600 hover:underline disabled:opacity-50 whitespace-nowrap"
+                      >
+                        {removingSelected
+                          ? t("assignPage.exerciseRow.removingSelected")
+                          : t("assignPage.exerciseRow.removeSelectedButton", { count: selectedIds.size })}
+                      </button>
+                    )}
+                  </div>
                 </div>
               )}
-              {questions
-                .sort((a, b) => a.displayOrder - b.displayOrder)
-                .map((q) => (
+              {(() => {
+                const sortedQuestions = [...questions].sort((a, b) => a.displayOrder - b.displayOrder);
+                // "Sửa cả khung" chỉ hiện 1 lần ở câu ĐẦU TIÊN của mỗi nhóm "multipart-" liền nhau —
+                // gom theo đúng cách Portal học sinh gom hiển thị (mirror groupQuestionsByGroupKey).
+                const firstOfMultipartGroup = new Map<number, ExerciseQuestionResponse[]>();
+                for (let i = 0; i < sortedQuestions.length; i++) {
+                  const q = sortedQuestions[i];
+                  if (!q.groupKey?.startsWith("multipart-")) continue;
+                  if (i > 0 && sortedQuestions[i - 1].groupKey === q.groupKey) continue;
+                  const members = [q];
+                  for (let j = i + 1; j < sortedQuestions.length && sortedQuestions[j].groupKey === q.groupKey; j++) {
+                    members.push(sortedQuestions[j]);
+                  }
+                  firstOfMultipartGroup.set(q.id, members);
+                }
+                return sortedQuestions.map((q) => {
+                  const groupMembers = firstOfMultipartGroup.get(q.id);
+                  return (
+                <React.Fragment key={q.id}>
+                {groupMembers && canManage && exercise.status === "DRAFT" && (
+                  <div className="flex items-center justify-end pb-0.5">
+                    <button
+                      onClick={() => handleEditGroup(q.groupKey!)}
+                      disabled={loadingEditGroupKey === q.groupKey}
+                      className="text-[12px] font-bold text-brand-red hover:underline disabled:opacity-50 whitespace-nowrap"
+                    >
+                      {loadingEditGroupKey === q.groupKey ? "Đang mở..." : `Sửa cả khung (${groupMembers.length} câu)`}
+                    </button>
+                  </div>
+                )}
                   <div key={q.id} className="text-[13px] text-slate-600 flex items-center justify-between gap-3 border-b border-slate-50 pb-1">
                     <span className="flex items-center gap-2 min-w-0">
                       {canManage && exercise.status === "DRAFT" && (
@@ -1415,7 +1567,10 @@ function ExerciseRow({
                       )}
                     </span>
                   </div>
-                ))}
+                </React.Fragment>
+                  );
+                });
+              })()}
             </div>
           )}
         </div>

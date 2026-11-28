@@ -187,34 +187,82 @@ export default function CreateAndAssignExerciseModal({ examId, teacherType, onCl
   const [step, setStep] = useState<Step>("info");
   const [exercise, setExercise] = useState<ExerciseResponse | null>(null);
   const [error, setError] = useState<string | null>(null);
+  /**
+   * Bổ sung ngoài SDD gốc, đã xác nhận với người dùng 2026-11-17 — gộp 2 bước "info"/"questions"
+   * thành 2 TAB trên CÙNG 1 màn (trước đây tách bước, soạn câu hỏi phải đợi Lưu xong thông tin Bài
+   * mới thấy khung CKE, bị người dùng đánh giá là thừa bước). KHÔNG gộp API — vẫn đúng 2 lệnh gọi
+   * riêng (createExercise rồi mới addExerciseQuestion), chỉ gộp UI: `activeTab` độc lập với `step`
+   * (step vẫn dùng để chuyển hẳn sang màn "publish" cuối cùng, không chia tab).
+   */
+  const [activeTab, setActiveTab] = useState<"info" | "questions">("info");
 
   return (
     // Bổ sung ngoài SDD gốc, đã xác nhận với người dùng — bước "gắn câu hỏi" rộng hơn ("xl") từ khi
-    // có thêm tab "Soạn tự do (CKEditor5)" (editor cần nhiều chiều ngang hơn form 1 cột cũ); 2 bước
-    // còn lại (info/publish) giữ "lg" như cũ, không cần rộng.
-    <Modal open onClose={onClose} title={t("assignModal.modalTitle")} size={step === "questions" ? "xl" : "lg"}>
+    // có thêm tab "Soạn tự do (CKEditor5)" (editor cần nhiều chiều ngang hơn form 1 cột cũ); bước
+    // publish giữ "lg" như cũ, không cần rộng.
+    <Modal open onClose={onClose} title={t("assignModal.modalTitle")} size={step === "info" ? "xl" : "lg"}>
       <FloatingError message={error} onClose={() => setError(null)} />
 
       {step === "info" && (
-        <ExerciseInfoStep
-          examId={examId}
-          teacherType={teacherType}
-          onCreated={(created) => {
-            setExercise(created);
-            setStep("questions");
-          }}
-          onError={setError}
-        />
-      )}
+        <div className="space-y-3">
+          <div className="flex items-center gap-1.5 bg-slate-100 p-1 rounded-lg w-fit">
+            <button
+              type="button"
+              onClick={() => setActiveTab("info")}
+              className={`text-[13px] font-bold px-3 py-1.5 rounded-md transition-all ${
+                activeTab === "info" ? "bg-white text-brand-red shadow-xs" : "text-slate-500 hover:text-slate-700"
+              }`}
+            >
+              1. Thông tin Bài
+            </button>
+            <button
+              type="button"
+              onClick={() => exercise && setActiveTab("questions")}
+              disabled={!exercise}
+              title={!exercise ? "Điền xong Thông tin Bài (tab 1) trước" : undefined}
+              className={`text-[13px] font-bold px-3 py-1.5 rounded-md transition-all disabled:opacity-40 disabled:cursor-not-allowed ${
+                activeTab === "questions" ? "bg-white text-brand-red shadow-xs" : "text-slate-500 hover:text-slate-700"
+              }`}
+            >
+              2. Soạn câu hỏi
+            </button>
+          </div>
 
-      {step === "questions" && exercise && (
-        <ExerciseQuestionsStep
-          exercise={exercise}
-          teacherType={teacherType}
-          onDone={() => setStep("publish")}
-          onError={setError}
-          onClose={onClose}
-        />
+          {activeTab === "info" &&
+            (exercise ? (
+              <div className="text-[13px] text-slate-600 bg-slate-50 border border-slate-200 rounded-lg px-3 py-2.5 space-y-1">
+                <p>
+                  Đã tạo Bài <b>{exercise.code}</b> — {exercise.title}. Sửa lại thông tin này ở "Soạn &amp; giao đề" sau khi đóng cửa sổ này.
+                </p>
+                <button type="button" onClick={() => setActiveTab("questions")} className="text-brand-red font-bold hover:underline">
+                  Sang tab "Soạn câu hỏi" →
+                </button>
+              </div>
+            ) : (
+              <ExerciseInfoStep
+                examId={examId}
+                teacherType={teacherType}
+                onCreated={(created) => {
+                  setExercise(created);
+                  setActiveTab("questions");
+                }}
+                onError={setError}
+              />
+            ))}
+
+          {activeTab === "questions" &&
+            (exercise ? (
+              <ExerciseQuestionsStep
+                exercise={exercise}
+                teacherType={teacherType}
+                onDone={() => setStep("publish")}
+                onError={setError}
+                onClose={onClose}
+              />
+            ) : (
+              <p className="text-[13px] text-slate-400 italic py-6 text-center">Điền xong Thông tin Bài (tab 1) trước đã.</p>
+            ))}
+        </div>
       )}
 
       {step === "publish" && exercise && (
