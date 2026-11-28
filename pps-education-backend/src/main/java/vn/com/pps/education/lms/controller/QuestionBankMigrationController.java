@@ -24,6 +24,10 @@ import java.util.Map;
  * BẮT BUỘC gọi {@code dryRun=true} trước, đối chiếu báo cáo, rồi mới gọi {@code dryRun=false} — việc
  * đổi exercise_questions sang câu gộp KHÔNG có cơ chế hoàn tác tự động (câu cũ chỉ ARCHIVE, không xoá,
  * nhưng exercise_questions đã đổi thì phải tự sửa tay nếu phát hiện sai).
+ *
+ * {@code questionBankId} (bổ sung 2026-11-28, đã xác nhận với người dùng) — tuỳ chọn, lọc chạy CHỈ cho
+ * 1 Ngân hàng câu hỏi (1 khối/sách) mỗi lần, khớp đúng quy trình rà soát từng sách/unit đã thống nhất,
+ * thay vì chạy toàn hệ thống 1 lần (vẫn làm được nếu bỏ trống tham số, dùng cho local/test).
  */
 @RestController
 @PreAuthorize("hasPermission(null, 'system.settings.manage')")
@@ -41,8 +45,9 @@ public class QuestionBankMigrationController {
     @PostMapping("/api/admin/questions/migrate-fill-in-blank-groups")
     public ResponseEntity<FillInBlankGroupMigrationReport> migrateFillInBlankGroups(
             @RequestParam(defaultValue = "true") boolean dryRun,
+            @RequestParam(required = false) Long questionBankId,
             @AuthenticationPrincipal AuthenticatedUser actor) {
-        return ResponseEntity.ok(questionBankMigrationService.migrateFillInBlankGroupsToWordBank(dryRun, actor.userId()));
+        return ResponseEntity.ok(questionBankMigrationService.migrateFillInBlankGroupsToWordBank(dryRun, questionBankId, actor.userId()));
     }
 
     /**

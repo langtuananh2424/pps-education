@@ -54,10 +54,15 @@ public class QuestionBankMigrationService {
      * nếu chạy thật, để người dùng đối chiếu trước khi chạy {@code dryRun=false}. Mỗi group xử lý ĐỘC
      * LẬP trong giao dịch riêng ({@link FillInBlankGroupMigrator#migrateOneGroup}) — 1 group lỗi không
      * phá các group khác đã/sẽ migrate.
+     *
+     * {@code questionBankId} (bổ sung 2026-11-28, đã xác nhận với người dùng) — lọc migration CHỈ cho
+     * đúng 1 Ngân hàng câu hỏi (1 khối/sách) thay vì toàn hệ thống cùng lúc, giảm rủi ro khi chạy thật
+     * trên production (mỗi lần chạy phạm vi nhỏ, dễ đối chiếu lại với sách trước khi sang khối khác).
+     * {@code null} = chạy toàn hệ thống như cũ (dùng cho local/test ban đầu).
      */
-    public FillInBlankGroupMigrationReport migrateFillInBlankGroupsToWordBank(boolean dryRun, Long actorUserId) {
+    public FillInBlankGroupMigrationReport migrateFillInBlankGroupsToWordBank(boolean dryRun, Long questionBankId, Long actorUserId) {
         List<String> groupKeys = questionRepository.findDistinctGroupKeysByQuestionTypeAndStatus(
-                Question.QuestionType.FILL_IN_BLANK, Question.Status.ACTIVE);
+                Question.QuestionType.FILL_IN_BLANK, Question.Status.ACTIVE, questionBankId);
 
         int groupsMigrated = 0;
         int groupsSkippedAudioConflict = 0;
