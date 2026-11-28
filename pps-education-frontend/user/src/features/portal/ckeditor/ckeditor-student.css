@@ -27,3 +27,32 @@
   width: auto;
   height: auto;
 }
+
+/*
+ * Fix bug thật 2026-11-28 (đã xác nhận với người dùng qua ảnh chụp — mirror ĐÚNG fix ở
+ * admin/src/features/lms/ckeditor/ckeditor.css) — bảng (<table>) GV tự chèn qua CKE mất viền khi hiện
+ * cho học sinh làm bài thật, do Tailwind Preflight reset `border-width: 0` cho mọi thẻ đè lên style
+ * gốc của gói `ckeditor5-content.css` tuỳ thứ tự nạp CSS. Định nghĩa lại rõ viền, không phụ thuộc gói ngoài.
+ */
+.ck-content table {
+  border-collapse: collapse !important;
+}
+.ck-content table td,
+.ck-content table th {
+  border: 1px solid #c4c4c4 !important;
+  /* Mặc định căn giữa dọc, mirror ĐÚNG fix ở admin/ckeditor.css — xem comment ở đó. */
+  vertical-align: middle;
+  /* Bổ sung 2026-11-28, đã xác nhận với người dùng — không có padding thì chữ sát viền ô, chật/khó đọc. */
+  padding: 8px 12px;
+}
+/* Fix bug thật 2026-11-28 (đã xác nhận với người dùng, tự check DevTools) — <p> mặc định có
+   margin-bottom, trong ô bảng cộng dồn khiến nội dung nhìn như bị đẩy lệch lên dù đã
+   vertical-align:middle — mirror ĐÚNG fix ở admin/ckeditor.css. */
+.ck-content table td p,
+.ck-content table th p {
+  margin: 0 !important;
+}
+.ck-content table th {
+  background-color: #f4f4f4 !important;
+  font-weight: bold;
+}

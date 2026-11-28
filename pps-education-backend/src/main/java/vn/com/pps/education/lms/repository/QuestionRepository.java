@@ -23,6 +23,44 @@ public interface QuestionRepository extends JpaRepository<Question, Long> {
     java.util.Optional<Question> findByIdAndQuestionBankId(Long id, Long questionBankId);
 
     /**
+     * Bổ sung ngoài SDD gốc, đã xác nhận với người dùng 2026-11-17 — "Sửa cả khung" (bài nhiều phần,
+     * groupKey bắt đầu "multipart-"): lấy lại đúng N câu đã tạo cùng 1 lần Lưu để dựng lại HTML gốc.
+     * Sắp theo `id` (không phải ExerciseQuestion.displayOrder — Question không biết Bài nào đang gắn
+     * nó, 1 Question lý thuyết gắn được nhiều Exercise) — id tăng dần ĐÚNG thứ tự đã tạo trong
+     * cùng 1 giao dịch multipart (xem ExamQuestionService#createCkeditorMultipartQuestions).
+     */
+    /**
+     * Fix bug thật 2026-11-17 (đã xác nhận với người dùng qua ảnh chụp — "Sửa cả khung" mở lại lần 2
+     * bị lặp nội dung) — PHẢI lọc `status = ACTIVE`: "Sửa cả khung" archive N câu cũ + tạo M câu mới
+     * CÙNG 1 groupKey (xem ExamQuestionService#updateCkeditorMultipartQuestions), thiếu lọc status thì
+     * lần mở sau lấy về CẢ câu đã archive LẪN câu mới, dựng lại thành tài liệu lặp — càng sửa càng lặp.
+     */
+    List<Question> findByQuestionBankIdAndGroupKeyAndStatusOrderByIdAsc(Long questionBankId, String groupKey, Question.Status status);
+
+    /**
+     * Bổ sung 2026-11-18, đã xác nhận với người dùng — migration 1 lần "gộp FILL_IN_BLANK nhóm cũ
+     * (DIEN_TU_NHOM) sang WORD_BANK" (xem QuestionBankMigrationService). Lấy đúng N câu của 1 group để
+     * dựng lại HTML gộp — không ràng buộc theo questionBankId vì method gọi theo groupKey đã xác định
+     * sẵn (khác {@link #findByQuestionBankIdAndGroupKeyAndStatusOrderByIdAsc} vốn dùng khi đã biết bank
+     * trước, ở đây đi NGƯỢC từ danh sách groupKey toàn hệ thống).
+     */
+    List<Question> findByQuestionTypeAndGroupKeyAndStatusOrderByIdAsc(Question.QuestionType questionType, String groupKey, Question.Status status);
+
+    /**
+     * Bổ sung 2026-11-18, đã xác nhận với người dùng — liệt kê toàn bộ groupKey còn thuộc diện migration
+     * (xem QuestionBankMigrationService), theo đúng thứ tự tạo nhóm (groupKey FILL_IN_BLANK cũ luôn có
+     * tiền tố timestamp tăng dần, nhưng sort theo MIN(id) cho chắc chắn đúng thứ tự tài liệu gốc).
+     */
+    @Query("""
+            select q.groupKey from Question q
+            where q.questionType = :questionType and q.groupKey is not null and q.status = :status
+            group by q.groupKey
+            order by min(q.id) asc
+            """)
+    List<String> findDistinctGroupKeysByQuestionTypeAndStatus(@Param("questionType") Question.QuestionType questionType,
+                                                                @Param("status") Question.Status status);
+
+    /**
      * Bổ sung 2026-10-19 (đã xác nhận với người dùng khi review hiệu năng trang "Ngân hàng câu hỏi")
      * — trước đây FE tự load TOÀN BỘ câu hỏi của MỌI khung chương trình/MỌI ngân hàng rồi mới lọc/phân
      * trang phía client (xem QuestionBankPage.tsx cũ). Query này cho phép lọc + phân trang NGAY ở DB,

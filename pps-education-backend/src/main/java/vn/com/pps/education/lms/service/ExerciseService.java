@@ -27,6 +27,7 @@ import vn.com.pps.education.lms.dto.ExerciseAssignmentResponse;
 import vn.com.pps.education.lms.dto.ExerciseQuestionChoiceResponse;
 import vn.com.pps.education.lms.dto.ExerciseQuestionResponse;
 import vn.com.pps.education.lms.dto.ExerciseResponse;
+import vn.com.pps.education.lms.dto.QuestionResponse;
 import vn.com.pps.education.lms.dto.RemoveExerciseQuestionsRequest;
 import vn.com.pps.education.lms.dto.UpdateExerciseQuestionPointsRequest;
 import vn.com.pps.education.lms.dto.UpdateExerciseRequest;
@@ -42,6 +43,7 @@ import vn.com.pps.education.lms.repository.ExerciseQuestionRepository;
 import vn.com.pps.education.lms.repository.ExerciseRepository;
 import vn.com.pps.education.lms.repository.QuestionChoiceRepository;
 import vn.com.pps.education.lms.repository.QuestionRepository;
+import vn.com.pps.education.lms.repository.StudentAnswerRepository;
 import vn.com.pps.education.academic.repository.SchoolClassRepository;
 import vn.com.pps.education.student.repository.StudentRepository;
 import vn.com.pps.education.auth.repository.UserRepository;
@@ -99,6 +101,8 @@ public class ExerciseService {
     private final ExamClassAssignmentRepository examClassAssignmentRepository;
     private final QuestionRepository questionRepository;
     private final QuestionChoiceRepository questionChoiceRepository;
+    private final StudentAnswerRepository studentAnswerRepository;
+    private final QuestionBankService questionBankService;
     private final CurriculumSubjectRepository curriculumSubjectRepository;
     private final SchoolClassRepository schoolClassRepository;
     private final ClassTeacherRepository classTeacherRepository;
@@ -123,6 +127,8 @@ public class ExerciseService {
                             ExamClassAssignmentRepository examClassAssignmentRepository,
                             QuestionRepository questionRepository,
                             QuestionChoiceRepository questionChoiceRepository,
+                            StudentAnswerRepository studentAnswerRepository,
+                            QuestionBankService questionBankService,
                             CurriculumSubjectRepository curriculumSubjectRepository,
                             SchoolClassRepository schoolClassRepository,
                             ClassTeacherRepository classTeacherRepository,
@@ -140,6 +146,8 @@ public class ExerciseService {
         this.examClassAssignmentRepository = examClassAssignmentRepository;
         this.questionRepository = questionRepository;
         this.questionChoiceRepository = questionChoiceRepository;
+        this.studentAnswerRepository = studentAnswerRepository;
+        this.questionBankService = questionBankService;
         this.curriculumSubjectRepository = curriculumSubjectRepository;
         this.schoolClassRepository = schoolClassRepository;
         this.classTeacherRepository = classTeacherRepository;
@@ -383,6 +391,266 @@ public class ExerciseService {
             }
         }
         exerciseQuestionRepository.deleteAll(toDelete);
+    }
+
+    /**
+     * Fix bug thật 2026-11-18 (đã xác nhận với người dùng qua ảnh chụp — "Xem trước dạng học sinh"
+     * chỉ hiện 1 câu dù "Sửa cả khung" vẫn hiện đủ N câu) — gỡ root cause thật sự: FE trước đây tự làm
+     * "gỡ N câu cũ + gắn lại M câu mới" bằng N+M lệnh gọi API TUẦN TỰ rời rạc (xem handleGroupUpdated,
+     * ExerciseAssignPage.tsx), không atomic — nếu 1 lệnh gọi giữa chừng lỗi (dễ xảy ra nhất: vượt
+     * {@link #requireWithinTotalPoints} khi GV gõ nhầm "Điểm mỗi câu" = tổng điểm cả nhóm thay vì điểm
+     * từng câu, VD gõ "10" cho 10 câu thay vì "1"/câu), Bài bị kẹt ở trạng thái dở dang (gắn được vài
+     * câu rồi dừng) — VÀ vì FE dựa vào danh sách `exerciseQuestionId` CŨ tự lưu trong state để gỡ ở
+     * lần sửa SAU, trạng thái dở dang đó khiến MỌI lần sửa cả khung kế tiếp đều gọi gỡ với id đã KHÔNG
+     * còn tồn tại (bị gỡ ở lần lỗi trước) → {@link #removeQuestions} ném lỗi ngay từ bước gỡ → vòng lặp
+     * gắn lại không bao giờ chạy tới — kẹt vĩnh viễn ở đúng trạng thái dở dang ban đầu dù GV đã sửa lại
+     * điểm đúng ở các lần sau. Thay bằng 1 giao dịch DUY NHẤT (đúng quy tắc "1 UC = 1 transaction
+     * boundary" — xem .claude/rules/architecture.md): tự tra "N câu ĐANG gắn của đúng groupKey này"
+     * (không phụ thuộc gì vào id FE tự nhớ — luôn đúng theo CSDL hiện tại, không có khái niệm "cũ/stale"
+     * nào để kẹt), kiểm tổng điểm 1 LẦN DUY NHẤT cho cả nhóm (so sánh TỔNG điểm nhóm mới với TỔNG điểm
+     * nhóm cũ + các câu khác, không kiểm tăng dần từng câu như addQuestion — tránh y hệt bẫy vượt điểm
+     * giữa chừng), rồi gỡ + gắn lại trong CÙNG 1 @Transactional — không có trạng thái dở dang nào có
+     * thể xảy ra nữa (hoặc thành công trọn vẹn, hoặc không đổi gì).
+     *
+     * Fix bug thật 2026-11-27 (đã xác nhận với người dùng qua ảnh chụp — "Sửa cả khung" lưu thành công
+     * (archive N câu cũ + tạo M câu mới) nhưng bước gắn lại vào Bài này LẠI báo "Không tìm thấy câu
+     * hỏi", để lại Bài trỏ vào đúng N câu VỪA bị archive) — root cause: khi M=1 (gộp cả nhóm về ĐÚNG 1
+     * câu), {@code ExamQuestionService#updateCkeditorMultipartQuestions} CHỦ Ý gán {@code groupKey=null}
+     * cho câu kết quả duy nhất đó (fix bug khác — xem Javadoc ở đó, tránh "bút chì sửa nhanh" nhảy vào
+     * form cũ) — khiến query CŨ ở đây (tìm câu ACTIVE theo ĐÚNG groupKey) không tìm thấy gì nữa, vì câu
+     * mới không còn mang groupKey. Sửa: nhận THẲNG danh sách id câu mới từ FE (đã có sẵn ngay sau khi
+     * Lưu thành công, xem {@code handleGroupUpdated} — ExerciseAssignPage.tsx) thay vì tự suy luận lại
+     * qua groupKey — đúng cũng nhanh hơn (đỡ 1 query), vừa không còn phụ thuộc groupKey còn hay mất.
+     */
+    @Transactional
+    public List<ExerciseQuestionResponse> reattachMultipartGroupQuestions(Long exerciseId, String groupKey,
+                                                                           List<Long> newQuestionIds, Long actorUserId) {
+        Exercise exercise = getExerciseOrThrow(exerciseId);
+        if (exercise.getStatus() != Exercise.Status.DRAFT) {
+            throw new IllegalArgumentException(
+                    "Đề này đã Publish — không sửa lại nhóm câu hỏi được nữa, chỉ sửa được khi còn Nháp (DRAFT).");
+        }
+        List<ExerciseQuestion> all = exerciseQuestionRepository.findByExerciseIdOrderByDisplayOrder(exerciseId);
+        List<ExerciseQuestion> oldRows = all.stream()
+                .filter(eq -> groupKey.equals(eq.getQuestion().getGroupKey()))
+                .toList();
+        int startOrder = oldRows.isEmpty() ? all.size() + 1
+                : oldRows.stream().mapToInt(ExerciseQuestion::getDisplayOrder).min().orElseThrow();
+        if (newQuestionIds == null || newQuestionIds.isEmpty()) {
+            throw new ResourceNotFoundException("error.questionBank.questionNotFound", new Object[]{groupKey},
+                    "Không tìm thấy nhóm câu hỏi groupKey=" + groupKey + " trong ngân hàng của đề này.");
+        }
+        List<Question> found = questionRepository.findAllById(newQuestionIds);
+        Map<Long, Question> byId = found.stream().collect(java.util.stream.Collectors.toMap(Question::getId, q -> q));
+        List<Question> activeQuestions = newQuestionIds.stream()
+                .map(id -> {
+                    Question q = byId.get(id);
+                    if (q == null || q.getStatus() != Question.Status.ACTIVE) {
+                        throw new ResourceNotFoundException("error.questionBank.questionNotFound", new Object[]{id},
+                                "Không tìm thấy câu hỏi id=" + id + " (đã ACTIVE) trong ngân hàng của đề này.");
+                    }
+                    return q;
+                })
+                .toList();
+        BigDecimal otherPointsSum = all.stream()
+                .filter(eq -> !groupKey.equals(eq.getQuestion().getGroupKey()))
+                .map(ExerciseQuestion::getPoints).reduce(BigDecimal.ZERO, BigDecimal::add);
+        BigDecimal newGroupPointsSum = activeQuestions.stream().map(Question::getDefaultPoints)
+                .reduce(BigDecimal.ZERO, BigDecimal::add);
+        if (otherPointsSum.add(newGroupPointsSum).compareTo(exercise.getTotalPoints()) > 0) {
+            throw new IllegalArgumentException(
+                    "Tổng điểm nhóm câu này (" + newGroupPointsSum + ") cộng các câu khác trong Bài (" + otherPointsSum
+                            + ") vượt quá điểm tổng đã setup cho Bài (" + exercise.getTotalPoints() + ").");
+        }
+        exerciseQuestionRepository.deleteAll(oldRows);
+        List<ExerciseQuestion> created = new ArrayList<>();
+        for (int i = 0; i < activeQuestions.size(); i++) {
+            Question q = activeQuestions.get(i);
+            ExerciseQuestion eq = new ExerciseQuestion();
+            eq.setExercise(exercise);
+            eq.setQuestion(q);
+            eq.setDisplayOrder(startOrder + i);
+            eq.setPoints(q.getDefaultPoints());
+            // Giữ lại đúng bài tập con (Nghe ép) theo vị trí cũ nếu số câu không đổi — hiếm khi kết hợp
+            // "Sửa cả khung" với Nghe ép, không có tín hiệu nào khác để map lại khi số câu thay đổi.
+            if (i < oldRows.size()) {
+                eq.setSection(oldRows.get(i).getSection());
+            }
+            created.add(exerciseQuestionRepository.save(eq));
+        }
+        return created.stream().map(this::toResponse).toList();
+    }
+
+    /**
+     * Bổ sung 2026-11-18, đã xác nhận với người dùng — dùng cho
+     * {@code QuestionBankMigrationService#migrateFillInBlankGroupsToWordBank}: N câu FILL_IN_BLANK rời
+     * (nhóm {@code groupKey} cũ, dạng "DIEN_TU_NHOM") đã được gộp thành 1 câu WORD_BANK mới
+     * ({@code newQuestionId}, KHÔNG có groupKey) — đổi N dòng {@code exercise_questions} cũ sang 1 dòng
+     * trỏ câu mới. Mirror {@link #reattachMultipartGroupQuestions} nhưng khác 2 điểm có chủ đích: (1)
+     * KHÔNG chặn theo {@code exercise.getStatus() != DRAFT} — nội dung/đáp án của câu mới giữ NGUYÊN
+     * 100% so với N câu cũ (không phải GV sửa tay qua CKE), nên áp dụng được cả cho Bài đã Publish; (2)
+     * caller (migration) đã tự đảm bảo Exercise này CHƯA có {@code exercise_attempts} nào trước khi gọi
+     * — method này KHÔNG tự kiểm tra lại, chỉ là bước ghi dữ liệu thuần, an toàn dựa vào caller.
+     *
+     * Fix bug thật 2026-11-18 (đã xác nhận với người dùng qua ảnh chụp — "Xem trước dạng học sinh" nhảy
+     * số "Câu 1" rồi "Câu 11", bỏ trống 2-10) — N dòng {@code exercise_questions} cũ GỘP thành 1 dòng
+     * mới làm {@code display_order} của các câu PHÍA SAU trong Bài bị hở (vẫn giữ nguyên số cũ, VD 11,
+     * 12... dù 9 vị trí 2-10 đã trống). {@code display_order} được hiển thị THẲNG làm "Câu N" (không có
+     * tầng đánh số lại ở FE — xem {@code ExerciseAssignPage.tsx}), đúng tiền lệ
+     * {@link #mergeQuestionsIntoMultipartGroup} đã "đánh số lại TOÀN BỘ exercise_questions của Bài này
+     * cho chắc chắn không lệch/trùng" — áp dụng lại đúng nguyên tắc đó ở đây.
+     */
+    @Transactional
+    public void reattachFillInBlankGroupInExercise(Long exerciseId, String groupKey, Long newQuestionId, Long actorUserId) {
+        Exercise exercise = getExerciseOrThrow(exerciseId);
+        Question newQuestion = questionRepository.findById(newQuestionId)
+                .orElseThrow(() -> new ResourceNotFoundException("error.questionBank.questionNotFound",
+                        new Object[]{newQuestionId}, "Không tìm thấy câu hỏi mới id=" + newQuestionId));
+        List<ExerciseQuestion> all = exerciseQuestionRepository.findByExerciseIdOrderByDisplayOrder(exerciseId);
+        List<ExerciseQuestion> oldRows = all.stream()
+                .filter(eq -> groupKey.equals(eq.getQuestion().getGroupKey()))
+                .toList();
+        if (oldRows.isEmpty()) {
+            return;
+        }
+        int startOrder = oldRows.stream().mapToInt(ExerciseQuestion::getDisplayOrder).min().orElseThrow();
+        BigDecimal mergedPoints = oldRows.stream().map(ExerciseQuestion::getPoints).reduce(BigDecimal.ZERO, BigDecimal::add);
+
+        exerciseQuestionRepository.deleteAll(oldRows);
+        ExerciseQuestion eq = new ExerciseQuestion();
+        eq.setExercise(exercise);
+        eq.setQuestion(newQuestion);
+        eq.setPoints(mergedPoints);
+        eq.setSection(oldRows.get(0).getSection());
+
+        List<ExerciseQuestion> remaining = new ArrayList<>(all);
+        remaining.removeAll(oldRows);
+        int insertionIndex = 0;
+        while (insertionIndex < remaining.size() && remaining.get(insertionIndex).getDisplayOrder() < startOrder) {
+            insertionIndex++;
+        }
+        remaining.add(insertionIndex, eq);
+        for (int i = 0; i < remaining.size(); i++) {
+            remaining.get(i).setDisplayOrder(i + 1);
+        }
+        exerciseQuestionRepository.saveAll(remaining);
+    }
+
+    /**
+     * Sửa dữ liệu 1 lần (2026-11-18, đã xác nhận với người dùng qua ảnh chụp) — các Bài đã migrate
+     * TRƯỚC KHI fix {@link #reattachFillInBlankGroupInExercise} ở trên (chạy dryRun=false trước khi
+     * phát hiện bug "nhảy số Câu 1 → Câu 11") đang có {@code display_order} bị HỞ. Đánh số lại TOÀN BỘ
+     * {@code exercise_questions} của MỌI Bài có hở (1..N liên tục, không khoảng trống) — AN TOÀN/vô hại
+     * với Bài không hở (no-op, không ghi gì) vì chỉ gọi save khi phát hiện có thay đổi thật.
+     * KHÔNG CÒN CẦN sau khi chạy xong 1 lần trên mỗi môi trường — method tạm thời, có thể xoá cùng lúc
+     * xoá {@code QuestionBankMigrationController}.
+     */
+    @Transactional
+    public int compactAllExerciseQuestionDisplayOrders() {
+        int fixedCount = 0;
+        for (Exercise exercise : exerciseRepository.findAll()) {
+            List<ExerciseQuestion> rows = exerciseQuestionRepository.findByExerciseIdOrderByDisplayOrder(exercise.getId());
+            boolean hasGap = false;
+            for (int i = 0; i < rows.size(); i++) {
+                if (rows.get(i).getDisplayOrder() != i + 1) {
+                    hasGap = true;
+                    break;
+                }
+            }
+            if (!hasGap) {
+                continue;
+            }
+            for (int i = 0; i < rows.size(); i++) {
+                rows.get(i).setDisplayOrder(i + 1);
+            }
+            exerciseQuestionRepository.saveAll(rows);
+            fixedCount++;
+        }
+        return fixedCount;
+    }
+
+    // Bổ sung 2026-11-17, đã xác nhận với người dùng — FILL_IN_BLANK (điền 1 ô) về bản chất chỉ là
+    // WORD_BANK còn đúng 1 ô trống, khác mỗi UI hiển thị. Gộp nhóm KHÔNG tự đổi loại ngay (chỉ gán
+    // groupKey) — câu chỉ thật sự đổi thành WORD_BANK khi nhóm đó qua "Sửa cả khung" và được Lưu lại
+    // (archive FILL_IN_BLANK cũ + tạo WORD_BANK mới, xem QuestionBankService#buildCkeditorEditHtml
+    // phía FE dựng lại đúng hình dạng 1-ô-trống cho loại này).
+    private static final java.util.Set<Question.QuestionType> CKEDITOR_MULTIPART_ELIGIBLE_TYPES = java.util.Set.of(
+            Question.QuestionType.MULTIPLE_CHOICE, Question.QuestionType.MULTIPLE_ANSWER, Question.QuestionType.TRUE_FALSE,
+            Question.QuestionType.SENTENCE_BUILDING, Question.QuestionType.ESSAY, Question.QuestionType.WORD_BANK,
+            Question.QuestionType.FILL_IN_BLANK);
+
+    /**
+     * Bổ sung ngoài SDD gốc, đã xác nhận với người dùng 2026-11-17 — gộp N câu CŨ đứng riêng (chưa
+     * từng thuộc nhóm nào, tạo bằng Excel/form tay/CKE đơn lẻ) thành 1 nhóm "bài nhiều phần"
+     * (groupKey "multipart-...") để từ đó dùng được "Sửa cả khung"
+     * (ExamQuestionService#updateCkeditorMultipartQuestions). CHỈ gán groupKey — KHÔNG đụng
+     * content/đáp án của câu nào, nên không cần/không qua {@code updateResolvedQuestion}.
+     */
+    @Transactional
+    public List<QuestionResponse> mergeQuestionsIntoMultipartGroup(Long exerciseId, List<Long> questionIds, Long actorUserId) {
+        if (questionIds == null || questionIds.size() < 2) {
+            throw new IllegalArgumentException("Cần chọn ít nhất 2 câu để gộp thành 1 nhóm.");
+        }
+        Exercise exercise = getExerciseOrThrow(exerciseId);
+        if (exercise.getStatus() != Exercise.Status.DRAFT) {
+            throw new IllegalArgumentException(
+                    "Đề này đã Publish — không gộp nhóm được nữa, chỉ gộp được khi còn Nháp (DRAFT).");
+        }
+        List<ExerciseQuestion> all = exerciseQuestionRepository.findByExerciseIdOrderByDisplayOrder(exerciseId);
+        java.util.Set<Long> wanted = new java.util.HashSet<>(questionIds);
+        List<ExerciseQuestion> selected = all.stream().filter(eq -> wanted.contains(eq.getQuestion().getId())).toList();
+        if (selected.size() != questionIds.size()) {
+            throw new ResourceNotFoundException("error.exercise.questionNotFoundSimple",
+                    new Object[]{questionIds}, "Không tìm thấy 1 hoặc nhiều câu hỏi trong đề id=" + exerciseId + ".");
+        }
+        for (ExerciseQuestion eq : selected) {
+            Question q = eq.getQuestion();
+            // Sửa lại 2026-11-17, đã xác nhận với người dùng — TRƯỚC đây chặn CỨNG mọi câu đã có
+            // groupKey, kể cả câu CHƯA ai làm, hơi quá tay. Chỉ còn chặn đúng 2 nhóm nội dung câu con
+            // ĐÃ BỊ RÚT GỌN (groupKey "grid-"/"cloze-" — Bảng lưới/Lựa chọn trong câu, content chỉ còn
+            // "(n)", không đủ dữ liệu dựng lại). Câu thuộc nhóm KHÁC (VD "auto-import-group-"/
+            // "fillblank-import-" từ Excel cũ, hoặc "multipart-" của 1 nhóm khác) vẫn giữ ĐỦ nội dung
+            // nên gộp lại được bình thường — chỉ ĐỔI groupKey của ĐÚNG các câu được chọn sang nhóm
+            // mới, KHÔNG đụng các câu còn lại của nhóm cũ (nhóm cũ co lại, không mất/không đè).
+            if (q.getGroupKey() != null && (q.getGroupKey().startsWith("grid-") || q.getGroupKey().startsWith("cloze-"))) {
+                throw new IllegalArgumentException("Câu #" + q.getId()
+                        + " thuộc Bảng lưới/Lựa chọn trong câu — nội dung câu con đã bị rút gọn, không gộp lại được.");
+            }
+            if (!CKEDITOR_MULTIPART_ELIGIBLE_TYPES.contains(q.getQuestionType())) {
+                throw new IllegalArgumentException("Câu #" + q.getId() + " loại " + q.getQuestionType()
+                        + " không hỗ trợ gộp nhóm/sửa bằng CKEditor5.");
+            }
+            if (studentAnswerRepository.existsByQuestionId(q.getId())) {
+                throw new IllegalArgumentException("Câu #" + q.getId() + " đã có học sinh làm — không gộp nhóm được nữa.");
+            }
+        }
+
+        String groupKey = "multipart-" + System.currentTimeMillis();
+        for (ExerciseQuestion eq : selected) {
+            Question q = eq.getQuestion();
+            q.setGroupKey(groupKey);
+            questionRepository.save(q);
+        }
+
+        // Dồn các câu được chọn về LIỀN NHAU, bắt đầu từ đúng vị trí câu ĐẦU TIÊN trong số chúng (theo
+        // displayOrder hiện có) — FE chỉ gom hiển thị được các câu LIỀN NHAU cùng groupKey. Đánh số lại
+        // toàn bộ exercise_questions của Bài này cho chắc chắn không lệch/trùng displayOrder.
+        int firstSelectedPos = all.indexOf(selected.get(0));
+        int insertionPoint = 0;
+        for (int i = 0; i < firstSelectedPos; i++) {
+            if (!selected.contains(all.get(i))) insertionPoint++;
+        }
+        List<ExerciseQuestion> nonSelected = new java.util.ArrayList<>(all);
+        nonSelected.removeAll(selected);
+        List<ExerciseQuestion> reordered = new java.util.ArrayList<>(nonSelected.subList(0, insertionPoint));
+        reordered.addAll(selected);
+        reordered.addAll(nonSelected.subList(insertionPoint, nonSelected.size()));
+        for (int i = 0; i < reordered.size(); i++) {
+            reordered.get(i).setDisplayOrder(i + 1);
+        }
+        exerciseQuestionRepository.saveAll(reordered);
+
+        return selected.stream().map(eq -> questionBankService.toResponseForResolvedQuestion(eq.getQuestion())).toList();
     }
 
     /** UC-24/UC-27: HS chỉ xem được đề ASSIGNED nếu có assignment ACTIVE khớp lớp đang học; SELF_PRACTICE/MOCK_TEST/SKILL_PRACTICE mở tự do khi đã PUBLISHED. Actor không phải học sinh (GV/Staff) xem được mọi đề. */

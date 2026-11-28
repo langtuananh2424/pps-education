@@ -17,10 +17,13 @@ import org.springframework.stereotype.Component;
 public class CkeditorHtmlSanitizer {
 
     private static Safelist buildSafelist() {
+        // "mark" bổ sung 2026-11-18, đã xác nhận với người dùng (fix bug thật — bôi vàng/Highlight CKE5
+        // mất màu sau khi Lưu) — plugin Highlight của CKE5 bọc chữ bằng <mark class="marker-...">,
+        // trước đây Safelist không nhận thẻ này nên bị bóc mất, chỉ còn chữ thường, mất màu tô.
         return new Safelist()
                 .addTags("p", "br", "strong", "b", "em", "i", "u", "s", "sub", "sup", "h1", "h2", "h3", "h4",
                         "blockquote", "hr", "ul", "ol", "li", "table", "thead", "tbody", "tr", "td", "th",
-                        "span", "div", "img", "audio", "a", "label")
+                        "span", "div", "img", "audio", "a", "label", "mark")
                 .addAttributes(":all", "class", "style")
                 .addAttributes("span", "data-blank-id", "data-answer", "data-group-id", "data-option-id",
                         "data-correct", "data-chunk-id", "data-order", "data-choice-id", "data-options",

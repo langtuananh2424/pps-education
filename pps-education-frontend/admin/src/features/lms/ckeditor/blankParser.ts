@@ -221,24 +221,60 @@ export function countCkeditorParts(html: string): number {
 const CKEDITOR_DEFAULT_CHUNK_INSTRUCTION = "Sắp xếp các khối từ dưới đây thành câu hoàn chỉnh:";
 
 const CKEDITOR_EDITABLE_TYPES = new Set<QuestionType>([
-  "WORD_BANK", "ESSAY", "MULTIPLE_CHOICE", "MULTIPLE_ANSWER", "TRUE_FALSE", "SENTENCE_BUILDING"
+  "WORD_BANK", "ESSAY", "MULTIPLE_CHOICE", "MULTIPLE_ANSWER", "TRUE_FALSE", "SENTENCE_BUILDING", "FILL_IN_BLANK"
 ]);
 
+/** Loại KHÔNG cần content đã là HTML sẵn — buildCkeditorEditHtml dựng lại được 100% từ choices[]/structuredContent, không phụ thuộc hình dạng content cũ. */
+const CKEDITOR_EDITABLE_REGARDLESS_OF_CONTENT: QuestionType[] = ["MULTIPLE_CHOICE", "MULTIPLE_ANSWER", "TRUE_FALSE", "SENTENCE_BUILDING", "ESSAY"];
+
 /**
- * Câu hỏi tạo bằng khung CKEditor5 (content là HTML) → mở lại bằng CKE khi sửa thay vì form cũ (form
- * cũ sẽ hiện HTML thô). Câu thuộc nhóm (Bảng lưới/Lựa chọn trong câu — có groupKey) vẫn sửa từng câu
- * bằng form cũ vì 1 câu con không dựng lại được cả bảng.
+ * Bổ sung 2026-11-17, đã xác nhận với người dùng — đồng bộ dữ liệu CŨ (tạo trước khi có CKE, bằng
+ * Excel/Word import hoặc form tay, content là chữ thường) sang khung CKE khi sửa, thay vì kẹt mãi ở
+ * form cũ. Chỉ 1 câu "Hộp từ vựng/Ô trống" (WORD_BANK) chữ thường cũ cần kiểm tra thêm: số "___" trong
+ * content phải khớp CHÍNH XÁC số phần tử structuredContent.blanks[] — khảo sát DB dev phát hiện ~8%
+ * dữ liệu lịch sử lệch số này (dữ liệu cũ không nhất quán, có thể do sửa tay trước đây) — dựng lại HTML
+ * mà lệch số sẽ gán NHẦM đáp án vào SAI ô trống, nên lệch thì KHÔNG cho mở bằng CKE, giữ nguyên form cũ.
+ */
+function canConvertLegacyWordBank(q: QuestionResponse): boolean {
+  const blanks = q.structuredContent?.blanks;
+  if (!blanks) return false;
+  const underscoreCount = (q.content.match(/_{3,}/g) || []).length;
+  return underscoreCount === blanks.length && underscoreCount > 0;
+}
+
+/**
+ * Câu hỏi mở bằng CKE khi sửa thay vì form cũ (form cũ sẽ hiện HTML thô). Câu thuộc nhóm (Bảng
+ * lưới/Lựa chọn trong câu — có groupKey) vẫn sửa từng câu bằng form cũ vì 1 câu con không dựng lại
+ * được cả bảng — kể cả dữ liệu CŨ lẫn dữ liệu đã tạo bằng CKE từ đầu.
  */
 export function isCkeditorAuthoredQuestion(q: QuestionResponse): boolean {
-  // Câu con Bảng lưới/Lựa chọn trong câu có content chữ thường ("(1)", nội dung dòng) nên tự rơi về form
-  // cũ; còn các phần của bài nhiều phần (có groupKey nhưng content HTML) vẫn sửa bằng CKE.
-  if (!CKEDITOR_EDITABLE_TYPES.has(q.questionType)) return false;
-  if (q.questionType === "SENTENCE_BUILDING" && q.content === CKEDITOR_DEFAULT_CHUNK_INSTRUCTION) return true;
-  return isCkeditorHtml(q.content);
+  if (q.groupKey || !CKEDITOR_EDITABLE_TYPES.has(q.questionType)) return false;
+  if (CKEDITOR_EDITABLE_REGARDLESS_OF_CONTENT.includes(q.questionType)) return true;
+  // Bổ sung 2026-11-17, đã xác nhận với người dùng — FILL_IN_BLANK (điền 1 ô, chấm theo
+  // correctAnswerText) về bản chất chỉ là WORD_BANK còn đúng 1 ô trống, khác mỗi UI hiển thị (ô nhập
+  // RIÊNG dưới đề thay vì NẰM TRONG đề). Luôn dựng lại được — không có rủi ro "lệch số" như WORD_BANK
+  // nhiều ô (luôn ĐÚNG 1 đáp án duy nhất, không cần đếm khớp gì cả). Lưu qua CKE sẽ đổi hẳn thành
+  // WORD_BANK (xem buildCkeditorEditHtml/backend buildCkeditorUpdateRequest).
+  if (q.questionType === "FILL_IN_BLANK") return !!q.correctAnswerText;
+  // WORD_BANK: content đã là HTML (câu tạo bằng CKE từ đầu) luôn mở được; content chữ thường cũ chỉ
+  // mở được khi dựng lại HTML an toàn (xem canConvertLegacyWordBank).
+  return isCkeditorHtml(q.content) || canConvertLegacyWordBank(q);
 }
 
 function escapeHtml(text: string): string {
   return text.replace(/&/g, "&amp;").replace(/</g, "&lt;").replace(/>/g, "&gt;").replace(/"/g, "&quot;");
+}
+
+/** Chuyển chữ thường cũ (chưa qua CKE) thành HTML tối thiểu để mở trong CKE: escape, "\n\n" ngắt đoạn, "\n" đơn xuống dòng trong cùng đoạn. */
+function plainTextToHtml(text: string): string {
+  if (isCkeditorHtml(text)) return text;
+  const paragraphs = text.split(/\n{2,}/).map((p) => escapeHtml(p).replace(/\n/g, "<br>"));
+  return paragraphs.map((p) => `<p>${p}</p>`).join("");
+}
+
+/** Mirror plainTextToHtml nhưng KHÔNG bọc <p> — dùng cho đoạn chữ xen giữa các widget inline (VD ô trống), nơi <p> sẽ cắt gãy dòng chảy chữ. */
+function escapeInlineText(text: string): string {
+  return escapeHtml(text).replace(/\n/g, "<br>");
 }
 
 /**
@@ -263,7 +299,7 @@ export function buildCkeditorEditHtml(q: QuestionResponse): string {
         })
         .join("");
       const trueFalseAttr = q.questionType === "TRUE_FALSE" ? ' data-true-false="true"' : "";
-      return `${audio}${q.content}<div class="q-choice-group"${trueFalseAttr}>${options}</div>`;
+      return `${audio}${plainTextToHtml(q.content)}<div class="q-choice-group"${trueFalseAttr}>${options}</div>`;
     }
     case "SENTENCE_BUILDING": {
       const correct = q.structuredContent?.chunks ?? [];
@@ -278,8 +314,52 @@ export function buildCkeditorEditHtml(q: QuestionResponse): string {
           return `<span class="q-chunk"${orderAttr}>${escapeHtml(text)}</span>`;
         })
         .join(" ");
-      const stem = q.content === CKEDITOR_DEFAULT_CHUNK_INSTRUCTION ? "" : q.content;
+      const stem = q.content === CKEDITOR_DEFAULT_CHUNK_INSTRUCTION ? "" : plainTextToHtml(q.content);
       return `${audio}${stem}<p>${spans}</p>`;
+    }
+    case "WORD_BANK": {
+      if (isCkeditorHtml(q.content)) return `${audio}${q.content}`;
+      // Chữ thường cũ (Excel/Word import hoặc form tay) — dựng lại ô trống HTML từ "___" + blanks[],
+      // mirror ĐÚNG cách tách content của WordBankBlock#body.split("___") (TakeExerciseModal.tsx) để
+      // thứ tự ô trống khớp với thứ tự blanks[] đã lưu — canConvertLegacyWordBank() đã đảm bảo số
+      // lượng khớp nhau trước khi hàm này được gọi (xem isCkeditorAuthoredQuestion).
+      const blanks = q.structuredContent?.blanks ?? [];
+      const parts = q.content.split(/_{3,}/);
+      const inner = parts
+        .map((part, i) => {
+          const text = escapeInlineText(part);
+          if (i === parts.length - 1) return text;
+          const blankId = `legacy${i}`;
+          return `${text}<span class="q-blank" data-blank-id="${blankId}" data-answer="${escapeHtml(blanks[i] ?? "")}"></span>`;
+        })
+        .join("");
+      const body = `<p>${inner}</p>`;
+      // wordBankOptions (từ nhiễu, nếu GV có dùng) — dựng lại khối "Hộp từ vựng" y hệt markup
+      // WordBankWidgetPlugin.ts#renderBox để hiện đúng như trước khi chuyển.
+      const wordBankOptions = q.structuredContent?.wordBankOptions;
+      const wordBankBox = wordBankOptions && wordBankOptions.length > 0
+        ? `<div class="q-word-bank" style="grid-template-columns: repeat(3, 1fr);">${wordBankOptions
+            .map((w) => `<span class="q-word-bank-item">${escapeHtml(w)}</span>`)
+            .join("")}</div>`
+        : "";
+      return `${audio}${wordBankBox}${body}`;
+    }
+    case "FILL_IN_BLANK": {
+      if (isCkeditorHtml(q.content)) return `${audio}${q.content}`;
+      // Luôn ĐÚNG 1 đáp án (correctAnswerText) — nếu content có "___" thì đặt ô trống đúng vị trí đó
+      // (chỉ lấy LẦN ĐẦU TIÊN, các lần "___" sau nếu lỡ có giữ nguyên chữ thường — câu FILL_IN_BLANK
+      // chỉ thiết kế cho ĐÚNG 1 ô); không có "___" thì thêm ô trống vào CUỐI câu (không có vị trí tự
+      // nhiên nào khác để đặt).
+      const answer = q.correctAnswerText ?? "";
+      const blankSpan = `<span class="q-blank" data-blank-id="legacy0" data-answer="${escapeHtml(answer)}"></span>`;
+      const firstUnderscoreMatch = q.content.match(/_{3,}/);
+      if (firstUnderscoreMatch && firstUnderscoreMatch.index !== undefined) {
+        const idx = firstUnderscoreMatch.index;
+        const before = escapeInlineText(q.content.slice(0, idx));
+        const after = escapeInlineText(q.content.slice(idx + firstUnderscoreMatch[0].length));
+        return `${audio}<p>${before}${blankSpan}${after}</p>`;
+      }
+      return `${audio}<p>${escapeInlineText(q.content)} ${blankSpan}</p>`;
     }
     default:
       return `${audio}${q.content}`;

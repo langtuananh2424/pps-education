@@ -61,6 +61,7 @@ import {
   createExamCkeditorMultipartQuestions,
   createExamCkeditorWordBankQuestion,
   updateCkeditorQuestion,
+  updateExamCkeditorMultipartQuestions,
   updateExamCkeditorQuestion
 } from "../api";
 import InlineChoiceWidgetPlugin from "../ckeditor/InlineChoiceWidgetPlugin";
@@ -72,12 +73,14 @@ import ChunkWidgetPlugin, { collectChunksInDocumentOrder } from "../ckeditor/Chu
 import AudioWidgetPlugin from "../ckeditor/AudioWidgetPlugin";
 import JustifyCleanupPlugin from "../ckeditor/JustifyCleanupPlugin";
 import QuestionWidgetsMenuPlugin from "../ckeditor/QuestionWidgetsMenuPlugin";
+import ExcelPasteWidgetPlugin from "../ckeditor/ExcelPasteWidgetPlugin";
 import { PpsImageUploadAdapterPlugin } from "../ckeditor/mediaUpload";
 import CkeditorHtmlPreview from "../ckeditor/CkeditorHtmlPreview";
 import {
   buildCkeditorEditHtml,
   countCkeditorParts,
   extractBlanksInDocumentOrder,
+  isCkeditorHtml,
   extractChoiceGroupsInDocumentOrder,
   extractChunkGroupsInDocumentOrder,
   extractGridsInDocumentOrder,
@@ -120,8 +123,10 @@ export default function CkeditorWordBankComposer({
   examId,
   skillCategoryLabel,
   existingQuestion,
+  existingGroup,
   onCreated,
   onCreatedMany,
+  onGroupUpdated,
   onCancel
 }: {
   /** Bắt buộc khi TẠO mới; khi SỬA: có = sửa theo Đề, không có = sửa ở Ngân hàng câu hỏi. */
@@ -130,14 +135,32 @@ export default function CkeditorWordBankComposer({
   skillCategoryLabel: string;
   /** Có = chế độ SỬA câu đã tạo bằng CKE (giữ nguyên loại câu — xem buildCkeditorEditHtml). */
   existingQuestion?: QuestionResponse;
-  /** Khi sửa: nhận câu hỏi đã cập nhật. */
-  onCreated: (question: QuestionResponse) => void;
+  /**
+   * Bổ sung 2026-11-17, đã xác nhận với người dùng — "Sửa cả khung": N câu CÙNG 1 nhóm "bài nhiều
+   * phần" (groupKey "multipart-..."), dựng lại thành 1 tài liệu CKE duy nhất (nối bằng đường kẻ
+   * ngang) để sửa chung — cho phép thêm/bớt số câu ngay trong lúc sửa. Loại trừ với `existingQuestion`.
+   */
+  existingGroup?: QuestionResponse[];
+  /** Khi sửa 1 câu/tạo câu đơn: nhận câu hỏi đã cập nhật. Không bắt buộc ở chế độ "Sửa cả khung" (dùng onGroupUpdated). */
+  onCreated?: (question: QuestionResponse) => void;
   /** Bảng lưới / Lựa chọn trong câu tạo nhiều câu trong 1 lần — gắn cả loạt vào Bài. */
   onCreatedMany?: (questions: QuestionResponse[]) => void;
+  /** Khi "Sửa cả khung": nhận lại M câu mới (đã thay thế N câu cũ) — caller tự gỡ/gắn lại exercise_questions. */
+  onGroupUpdated?: (questions: QuestionResponse[]) => void;
   onCancel: () => void;
 }) {
-  const isEditing = !!existingQuestion;
-  const [html, setHtml] = useState(() => (existingQuestion ? buildCkeditorEditHtml(existingQuestion) : INITIAL_DATA));
+  const isGroupEditing = !!existingGroup && existingGroup.length > 0;
+  const isEditing = !!existingQuestion || isGroupEditing;
+  // Câu cũ (Excel/Word import hoặc form tay, content chữ thường) được dựng lại HTML để mở bằng CKE
+  // (xem buildCkeditorEditHtml/isCkeditorAuthoredQuestion) — cảnh báo GV trước khi Lưu lần đầu.
+  const isLegacyData = !!existingQuestion && !isCkeditorHtml(existingQuestion.content);
+  const [html, setHtml] = useState(() =>
+    isGroupEditing
+      ? existingGroup!.map((q) => buildCkeditorEditHtml(q)).join("<hr>")
+      : existingQuestion
+        ? buildCkeditorEditHtml(existingQuestion)
+        : INITIAL_DATA
+  );
   const editorRef = useRef<Editor | null>(null);
   // Bổ sung ngoài SDD gốc, đã xác nhận với người dùng — fix bug thật: "Áp dụng" trước đây quét lại
   // collectBlanksInDocumentOrder(editor) MỘT LẦN NỮA bên trong lệnh (ApplyBulkAnswersCommand), có
@@ -146,7 +169,10 @@ export default function CkeditorWordBankComposer({
   // khi bấm Áp dụng — không quét lại lần 2, loại bỏ khả năng lệch thứ tự.
   const bulkBlankElementsRef = useRef<ReturnType<typeof collectBlanksInDocumentOrder>>([]);
   const [difficulty, setDifficulty] = useState<QuestionDifficulty>("MEDIUM");
-  const [points, setPoints] = useState(existingQuestion?.defaultPoints != null ? String(existingQuestion.defaultPoints) : "1");
+  const [points, setPoints] = useState(() => {
+    const source = existingQuestion ?? existingGroup?.[0];
+    return source?.defaultPoints != null ? String(source.defaultPoints) : "1";
+  });
   const [explanation, setExplanation] = useState(existingQuestion?.explanation ?? "");
   // Bổ sung ngoài SDD gốc, đã xác nhận với người dùng 2026-11-15 — nhãn số hiển thị TUỲ CHỌN, dùng
   // khi 1 câu "chiếm" nhiều ô đánh số liền nhau trong đề gốc (VD IELTS "Questions 14 and 15 —
@@ -177,7 +203,7 @@ export default function CkeditorWordBankComposer({
   // Số câu con sẽ sinh ra nếu trang đang chứa Bảng lưới / Lựa chọn trong câu (0 = tạo 1 câu như thường).
   const subQuestionCount = inlineChoices.length + grids.reduce((sum, g) => sum + g.rows.length, 0);
   // ≥2 phần ngăn bằng đường kẻ ngang → bài nhiều phần (mỗi phần 1 loại, học sinh thấy chung 1 khung).
-  const partCount = isEditing ? 0 : countCkeditorParts(html);
+  const partCount = isEditing && !isGroupEditing ? 0 : countCkeditorParts(html);
 
   function openChunkOrderPanel() {
     const editor = editorRef.current;
@@ -255,7 +281,7 @@ export default function CkeditorWordBankComposer({
       const result = examId != null
         ? await updateExamCkeditorQuestion(examId, question.id, request)
         : await updateCkeditorQuestion(question.id, request);
-      onCreated(result);
+      onCreated?.(result);
     } catch (err) {
       setError(err instanceof ApiError ? err.message : "Lưu câu hỏi thất bại.");
     } finally {
@@ -265,6 +291,33 @@ export default function CkeditorWordBankComposer({
 
   const handleSubmit = async () => {
     setError(null);
+
+    // "Sửa cả khung" (2026-11-17, đã xác nhận với người dùng) — bỏ qua MỌI validate theo-từng-câu-
+    // đơn ở dưới (kindCount/"chỉ 1 Nhóm lựa chọn"...) vì tài liệu giờ là NHIỀU câu gộp lại — mỗi phần
+    // đã được backend tự validate riêng (buildCkeditorMultipartRequests, báo lỗi kèm số phần). Chỉ
+    // cần tự kiểm ô trống chưa gán đáp án ở đây (giống các nhánh khác) trước khi gửi.
+    if (isGroupEditing) {
+      if (unconfiguredCount > 0) {
+        setError(`Còn ${unconfiguredCount} ô trống chưa gán đáp án — chọn ô trống rồi bấm "Gán đáp án ô trống".`);
+        return;
+      }
+      setSubmitting(true);
+      try {
+        const updated = await updateExamCkeditorMultipartQuestions(examId!, existingGroup![0].groupKey!, {
+          html,
+          difficulty,
+          defaultPoints: points ? Number(points) : undefined,
+          explanation: explanation.trim() || undefined
+        });
+        onGroupUpdated?.(updated);
+      } catch (err) {
+        setError(err instanceof ApiError ? err.message : "Lưu nhóm câu hỏi thất bại.");
+      } finally {
+        setSubmitting(false);
+      }
+      return;
+    }
+
     const hasBlanks = blanks.length > 0;
     const hasChoiceGroups = choiceGroups.length > 0;
     const hasChunkGroups = chunkGroups.length > 0;
@@ -291,7 +344,7 @@ export default function CkeditorWordBankComposer({
           explanation: explanation.trim() || undefined,
           displayNumberLabel: displayNumberLabel.trim() || undefined
         });
-        onCreated(result);
+        onCreated?.(result);
         editorRef.current?.setData(INITIAL_DATA);
         setHtml(INITIAL_DATA);
         setExplanation("");
@@ -401,7 +454,7 @@ export default function CkeditorWordBankComposer({
           : hasChunkGroups
             ? await createExamCkeditorChunkQuestion(examId, request)
             : await createExamCkeditorWordBankQuestion(examId, request);
-        onCreated(result);
+        onCreated?.(result);
       }
       editorRef.current?.setData(INITIAL_DATA);
       setHtml(INITIAL_DATA);
@@ -418,18 +471,35 @@ export default function CkeditorWordBankComposer({
     <div className="space-y-3 text-sm">
       <FloatingError message={error} onClose={() => setError(null)} />
 
-      {isEditing && (
+      {isGroupEditing ? (
         <div className="text-[13px] text-slate-600 bg-slate-50 border border-slate-200 rounded-lg px-3 py-2">
-          Đang sửa câu #{existingQuestion!.id} — loại <b>{existingQuestion!.questionType}</b> (giữ nguyên loại khi sửa; muốn đổi loại hãy tạo câu mới).
+          Đang sửa cả khung ({existingGroup!.length} câu) — thêm/bớt số câu được ngay trong lúc sửa.{" "}
+          <span className="text-orange-600 font-semibold">
+            Mọi câu trong nhóm sẽ dùng chung giá trị "Điểm" nhập bên dưới — mất điểm riêng đã chỉnh cho từng câu trước đó (nếu có).
+          </span>
         </div>
+      ) : (
+        isEditing && (
+          <div className="text-[13px] text-slate-600 bg-slate-50 border border-slate-200 rounded-lg px-3 py-2">
+            Đang sửa câu #{existingQuestion!.id} — loại <b>{existingQuestion!.questionType}</b> (giữ nguyên loại khi sửa; muốn đổi loại hãy tạo câu mới).
+            {isLegacyData && (
+              <>
+                {" "}
+                <span className="text-orange-600 font-semibold">
+                  Câu này đang ở định dạng cũ — Lưu lần này sẽ chuyển hẳn sang định dạng CKEditor5 mới. Câu đã có học sinh làm sẽ tự động bị chặn Lưu.
+                </span>
+              </>
+            )}
+          </div>
+        )
       )}
 
-      <div className={`grid grid-cols-1 gap-3 ${isEditing ? "sm:grid-cols-2" : "sm:grid-cols-4"}`}>
+      <div className={`grid grid-cols-1 gap-3 ${isEditing && !isGroupEditing ? "sm:grid-cols-2" : "sm:grid-cols-4"}`}>
         <div>
           <label className={labelClass}>Nhóm kỹ năng</label>
           <div className="bg-slate-100 border border-slate-200 text-sm px-3.5 py-2 rounded-lg text-slate-500">{skillCategoryLabel}</div>
         </div>
-        {!isEditing && (
+        {(!isEditing || isGroupEditing) && (
         <div>
           <label className={labelClass}>Độ khó</label>
           <Select value={difficulty} onChange={(e) => setDifficulty(e.target.value as QuestionDifficulty)} className={`${inputClass} font-bold`}>
@@ -498,7 +568,8 @@ export default function CkeditorWordBankComposer({
               BlockQuote, RemoveFormat, SpecialCharacters, SpecialCharactersEssentials,
               Highlight, HorizontalLine, ShowBlocks,
               BlankWidgetPlugin, WordBankWidgetPlugin, ChoiceWidgetPlugin, ChunkWidgetPlugin, AudioWidgetPlugin,
-              InlineChoiceWidgetPlugin, GridWidgetPlugin, JustifyCleanupPlugin, QuestionWidgetsMenuPlugin
+              InlineChoiceWidgetPlugin, GridWidgetPlugin, JustifyCleanupPlugin, QuestionWidgetsMenuPlugin,
+              ExcelPasteWidgetPlugin
             ],
             extraPlugins: [PpsImageUploadAdapterPlugin],
             // Sửa lại ngoài SDD gốc, đã xác nhận với người dùng — đã thử rải thẳng 17 nút widget riêng

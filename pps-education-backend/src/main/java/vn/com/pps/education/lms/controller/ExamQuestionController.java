@@ -105,6 +105,24 @@ public class ExamQuestionController {
         return ResponseEntity.ok(examQuestionService.createCkeditorMultipartQuestions(examId, request, actor.userId()));
     }
 
+    /** "Sửa cả khung" — lấy lại N câu của 1 nhóm bài nhiều phần để mở CKE. */
+    @PreAuthorize("hasPermission(null, 'lms.exam-question.view')")
+    @GetMapping("/api/exams/{examId}/questions/groups/{groupKey}/ckeditor-multipart")
+    public ResponseEntity<List<QuestionResponse>> loadCkeditorMultipartGroupForEdit(@PathVariable Long examId,
+                                                                                      @PathVariable String groupKey) {
+        return ResponseEntity.ok(examQuestionService.loadCkeditorMultipartGroupForEdit(examId, groupKey));
+    }
+
+    /** "Sửa cả khung" — lưu trữ N câu cũ, tạo lại M câu mới từ HTML vừa sửa, dùng lại đúng groupKey. */
+    @PreAuthorize("hasPermission(null, 'lms.exam-question.update')")
+    @PutMapping("/api/exams/{examId}/questions/groups/{groupKey}/ckeditor-multipart")
+    public ResponseEntity<List<QuestionResponse>> updateCkeditorMultipartQuestions(@PathVariable Long examId,
+                                                                                    @PathVariable String groupKey,
+                                                                                    @Valid @RequestBody CreateCkeditorGroupExamQuestionRequest request,
+                                                                                    @AuthenticationPrincipal AuthenticatedUser actor) {
+        return ResponseEntity.ok(examQuestionService.updateCkeditorMultipartQuestions(examId, groupKey, request, actor.userId()));
+    }
+
     /** Soạn "Khối sắp xếp" bằng khung CKEditor5 theo Đề — xem Javadoc CreateCkeditorChunkExamQuestionRequest. */
     @PreAuthorize("hasPermission(null, 'lms.exam-question.create')")
     @PostMapping("/api/exams/{examId}/questions/ckeditor-chunk")

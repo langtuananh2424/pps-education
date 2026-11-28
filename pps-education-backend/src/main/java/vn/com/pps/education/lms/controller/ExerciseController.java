@@ -16,6 +16,8 @@ import vn.com.pps.education.lms.dto.CreateExerciseRequest;
 import vn.com.pps.education.lms.dto.ExerciseAssignmentResponse;
 import vn.com.pps.education.lms.dto.ExerciseQuestionResponse;
 import vn.com.pps.education.lms.dto.ExerciseResponse;
+import vn.com.pps.education.lms.dto.MergeQuestionsIntoMultipartGroupRequest;
+import vn.com.pps.education.lms.dto.QuestionResponse;
 import vn.com.pps.education.lms.dto.RemoveExerciseQuestionsRequest;
 import vn.com.pps.education.lms.dto.UpdateExerciseQuestionPointsRequest;
 import vn.com.pps.education.lms.dto.UpdateExerciseRequest;
@@ -105,6 +107,30 @@ public class ExerciseController {
                                                  @AuthenticationPrincipal AuthenticatedUser actor) {
         exerciseService.removeQuestions(id, request.exerciseQuestionIds(), actor.userId());
         return ResponseEntity.noContent().build();
+    }
+
+    /** Bổ sung ngoài SDD gốc, đã xác nhận với người dùng 2026-11-17 — gộp N câu đứng riêng thành 1 nhóm "bài nhiều phần" để dùng "Sửa cả khung", chỉ khi còn DRAFT. */
+    @PreAuthorize("hasPermission(null, 'lms.exercise.update')")
+    @PostMapping("/api/exercises/{id}/questions/merge-multipart")
+    public ResponseEntity<List<QuestionResponse>> mergeQuestionsIntoMultipartGroup(@PathVariable Long id,
+                                                                                     @Valid @RequestBody MergeQuestionsIntoMultipartGroupRequest request,
+                                                                                     @AuthenticationPrincipal AuthenticatedUser actor) {
+        return ResponseEntity.ok(exerciseService.mergeQuestionsIntoMultipartGroup(id, request.questionIds(), actor.userId()));
+    }
+
+    /**
+     * Fix bug thật 2026-11-18, đã xác nhận với người dùng — thay cho việc FE tự gỡ N câu cũ + gắn M
+     * câu mới bằng nhiều lệnh gọi rời rạc (dễ kẹt dở dang khi 1 lệnh giữa chừng lỗi), gọi 1 lần endpoint
+     * này NGAY SAU KHI "Sửa cả khung" lưu nội dung thành công — tự atomic gỡ + gắn lại ĐÚNG N câu ACTIVE
+     * hiện có của groupKey, không cần FE truyền exerciseQuestionId nào. Xem Javadoc
+     * ExerciseService#reattachMultipartGroupQuestions.
+     */
+    @PreAuthorize("hasPermission(null, 'lms.exercise.update')")
+    @PostMapping("/api/exercises/{id}/questions/groups/{groupKey}/reattach")
+    public ResponseEntity<List<ExerciseQuestionResponse>> reattachMultipartGroupQuestions(
+            @PathVariable Long id, @PathVariable String groupKey, @RequestBody List<Long> newQuestionIds,
+            @AuthenticationPrincipal AuthenticatedUser actor) {
+        return ResponseEntity.ok(exerciseService.reattachMultipartGroupQuestions(id, groupKey, newQuestionIds, actor.userId()));
     }
 
     @GetMapping("/api/classes/{classId}/exercises")
