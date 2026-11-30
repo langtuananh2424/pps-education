@@ -1186,6 +1186,9 @@ export interface ExerciseQuestionResponse {
    * đúng (KHÔNG phải danh tính). FE dùng để giới hạn số ô được tick, mirror ràng buộc "số ô trả lời
    * cố định" của đề giấy IELTS thật. null với mọi loại câu khác. */
   multipleAnswerRequiredCount: number | null;
+  /** Bổ sung ngoài SDD gốc, đã xác nhận với người dùng 2026-11-28 — nhãn "Phần A/B..." trong Bài này;
+   * MỌI câu cùng 1 Phần mang CHUNG giá trị, null = không thuộc Phần nào (hiển thị phẳng như trước). */
+  partLabel: string | null;
 }
 
 export function listExerciseQuestions(exerciseId: number): Promise<ExerciseQuestionResponse[]> {
