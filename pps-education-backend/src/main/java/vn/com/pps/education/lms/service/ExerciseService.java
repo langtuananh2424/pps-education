@@ -18,11 +18,14 @@ import vn.com.pps.education.lms.domain.ExerciseAssignment;
 import vn.com.pps.education.lms.domain.ExerciseQuestion;
 import vn.com.pps.education.notification.domain.Notification;
 import vn.com.pps.education.lms.domain.Question;
+import vn.com.pps.education.lms.domain.QuestionBank;
 import vn.com.pps.education.lms.domain.QuestionChoice;
 import vn.com.pps.education.academic.domain.SchoolClass;
 import vn.com.pps.education.auth.domain.User;
 import vn.com.pps.education.lms.dto.AddExerciseQuestionRequest;
+import vn.com.pps.education.lms.dto.AssignExerciseQuestionsToPartRequest;
 import vn.com.pps.education.lms.dto.CreateExerciseRequest;
+import vn.com.pps.education.lms.dto.CreateQuestionRequest;
 import vn.com.pps.education.lms.dto.ExerciseAssignmentResponse;
 import vn.com.pps.education.lms.dto.ExerciseQuestionChoiceResponse;
 import vn.com.pps.education.lms.dto.ExerciseQuestionResponse;
@@ -39,6 +42,7 @@ import vn.com.pps.education.academic.repository.CurriculumSubjectRepository;
 import vn.com.pps.education.lms.repository.ExamClassAssignmentRepository;
 import vn.com.pps.education.lms.repository.ExamRepository;
 import vn.com.pps.education.lms.repository.ExerciseAssignmentRepository;
+import vn.com.pps.education.lms.repository.ExerciseAttemptRepository;
 import vn.com.pps.education.lms.repository.ExerciseQuestionRepository;
 import vn.com.pps.education.lms.repository.ExerciseRepository;
 import vn.com.pps.education.lms.repository.QuestionChoiceRepository;
@@ -49,6 +53,7 @@ import vn.com.pps.education.student.repository.StudentRepository;
 import vn.com.pps.education.auth.repository.UserRepository;
 
 import java.math.BigDecimal;
+import java.math.RoundingMode;
 import java.time.LocalDateTime;
 import java.time.OffsetDateTime;
 import java.time.ZoneId;
@@ -59,6 +64,11 @@ import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Map;
 import java.util.Set;
+import java.util.stream.Collectors;
+
+import org.jsoup.Jsoup;
+import org.jsoup.nodes.Document;
+import org.jsoup.nodes.Element;
 
 /**
  * UC-40: Soạn & giao đề kiểm tra (FR-LMS-10) — phần lắp đề + publish.
@@ -96,6 +106,7 @@ public class ExerciseService {
 
     private final ExerciseRepository exerciseRepository;
     private final ExerciseQuestionRepository exerciseQuestionRepository;
+    private final ExerciseAttemptRepository exerciseAttemptRepository;
     private final ExerciseAssignmentRepository exerciseAssignmentRepository;
     private final ExamRepository examRepository;
     private final ExamClassAssignmentRepository examClassAssignmentRepository;
@@ -122,6 +133,7 @@ public class ExerciseService {
 
     public ExerciseService(ExerciseRepository exerciseRepository,
                             ExerciseQuestionRepository exerciseQuestionRepository,
+                            ExerciseAttemptRepository exerciseAttemptRepository,
                             ExerciseAssignmentRepository exerciseAssignmentRepository,
                             ExamRepository examRepository,
                             ExamClassAssignmentRepository examClassAssignmentRepository,
@@ -141,6 +153,7 @@ public class ExerciseService {
                             PlatformTransactionManager transactionManager) {
         this.exerciseRepository = exerciseRepository;
         this.exerciseQuestionRepository = exerciseQuestionRepository;
+        this.exerciseAttemptRepository = exerciseAttemptRepository;
         this.exerciseAssignmentRepository = exerciseAssignmentRepository;
         this.examRepository = examRepository;
         this.examClassAssignmentRepository = examClassAssignmentRepository;
@@ -292,6 +305,7 @@ public class ExerciseService {
         eq.setPoints(request.points());
         // V226 (Nghe ép) — bài tập con chứa câu; null với Bài thường (ném lỗi nếu truyền sectionId cho Bài thường).
         eq.setSection(forcedListeningService.resolveSectionForNewQuestion(exercise, request.sectionId(), question));
+        eq.setPartLabel(request.partLabel() == null || request.partLabel().isBlank() ? null : request.partLabel().trim());
         eq = exerciseQuestionRepository.save(eq);
         return toResponse(eq);
     }
@@ -537,6 +551,223 @@ public class ExerciseService {
     }
 
     /**
+     * Bổ sung ngoài SDD gốc, đã xác nhận với người dùng 2026-11-28 — NGƯỢC LẠI {@link #reattachFillInBlankGroupInExercise}:
+     * tách 1 câu WORD_BANK đã gộp nhiều ô (do migration gộp FILL_IN_BLANK ở trên, hoặc GV tự gộp tay)
+     * thành lại N câu WORD_BANK 1-ô riêng biệt — mỗi `<p>` cấp ngoài cùng (đã có đúng 1 `.q-blank`) của
+     * content gốc trở thành 1 câu mới, giữ NGUYÊN y hệt HTML của chính dòng đó (không viết lại). Dùng khi
+     * GV muốn hiển thị/chấm từng câu riêng thay vì 1 câu gộp N điểm (xem ảnh chụp người dùng gửi — muốn
+     * mỗi dòng là 1 "CÂU N" riêng trong danh sách, không phải 1 câu duy nhất chứa N ô).
+     *
+     * KHÔNG giới hạn theo {@code exercise.getStatus()} (khác hẳn {@link #mergeQuestionsIntoMultipartGroup}
+     * — ở đây lưới an toàn THẬT nằm ở {@code archiveQuestionsSafely}: nếu câu gộp ĐÃ có học sinh làm
+     * (bất kỳ đâu), toàn bộ thao tác bị chặn ngay từ đầu — nên cho phép tách trên Bài đã Publish vẫn an
+     * toàn, giống lý do đã áp dụng cho {@code assignQuestionsToPart}).
+     *
+     * Câu gộp đang gắn ở NHIỀU Bài (hiếm nhưng có thể) thì tách lại ở MỌI Bài đang gắn nó, không chỉ Bài
+     * truyền vào — mirror đúng vòng lặp exerciseIds của {@link FillInBlankGroupMigrator}, tránh để Bài
+     * khác trỏ vào câu đã bị archive mà không hay (đúng bug lớp đã gặp ở migration trước).
+     */
+    @Transactional
+    public List<QuestionResponse> splitMergedWordBankQuestion(Long exerciseId, Long exerciseQuestionId, Long actorUserId) {
+        getExerciseOrThrow(exerciseId);
+        ExerciseQuestion triggerRow = exerciseQuestionRepository.findById(exerciseQuestionId)
+                .orElseThrow(() -> new ResourceNotFoundException("error.exercise.questionNotFoundInExercise",
+                        new Object[]{exerciseQuestionId, exerciseId},
+                        "Không tìm thấy câu hỏi id=" + exerciseQuestionId + " trong đề id=" + exerciseId));
+        Question merged = triggerRow.getQuestion();
+        if (merged.getQuestionType() != Question.QuestionType.WORD_BANK) {
+            throw new IllegalArgumentException("Chỉ tách được câu loại Điền từ - Hộp từ vựng (WORD_BANK).");
+        }
+
+        Document doc = Jsoup.parseBodyFragment(merged.getContent() == null ? "" : merged.getContent());
+        List<Element> paragraphs = doc.body().children().stream()
+                .filter(el -> "p".equals(el.tagName()) && !el.select(".q-blank").isEmpty())
+                .toList();
+        if (paragraphs.size() < 2) {
+            throw new IllegalArgumentException("Câu này chỉ có 1 dòng/ô trống — không cần tách.");
+        }
+
+        QuestionBank bank = merged.getQuestionBank();
+        List<Question> newQuestions = new ArrayList<>();
+        for (Element p : paragraphs) {
+            Element blankEl = p.select(".q-blank").first();
+            String answer = blankEl == null ? "" : blankEl.attr("data-answer");
+            CreateQuestionRequest request = new CreateQuestionRequest(
+                    bank.getId(), Question.QuestionType.WORD_BANK.name(),
+                    merged.getSkill() == null ? null : merged.getSkill().name(),
+                    merged.getDifficulty() == null ? null : merged.getDifficulty().name(),
+                    p.outerHtml(), merged.getAudioUrl(), null, null, null, null,
+                    BigDecimal.ONE, null, null, Map.of("blanks", List.of(answer)), null, null);
+            QuestionResponse created = questionBankService.createQuestionInBank(bank, request, actorUserId, false);
+            newQuestions.add(questionRepository.findById(created.id())
+                    .orElseThrow(() -> new ResourceNotFoundException("error.questionBank.questionNotFound",
+                            new Object[]{created.id()}, "Không tìm thấy câu hỏi vừa tạo id=" + created.id())));
+        }
+
+        // Lưới an toàn THẬT SỰ — tự ném QuestionLockedException nếu câu gộp đã có student_answers (bất kỳ
+        // Bài nào), rollback TOÀN BỘ kể cả N câu mới vừa tạo ở trên, xem Javadoc archiveQuestionsSafely.
+        questionBankService.archiveQuestionsSafely(List.of(merged), actorUserId);
+
+        Map<Long, List<ExerciseQuestion>> rowsByExercise = exerciseQuestionRepository.findByQuestionIdIn(List.of(merged.getId())).stream()
+                .collect(Collectors.groupingBy(eq -> eq.getExercise().getId()));
+        for (Map.Entry<Long, List<ExerciseQuestion>> entry : rowsByExercise.entrySet()) {
+            if (exerciseAttemptRepository.existsByExerciseId(entry.getKey())) {
+                continue; // Bài đã có lượt làm — giữ nguyên exercise_questions cũ (vẫn hiện đúng cho lịch sử)
+            }
+            for (ExerciseQuestion oldRow : entry.getValue()) {
+                reattachSplitQuestionsInExercise(entry.getKey(), oldRow, newQuestions);
+            }
+        }
+
+        return newQuestions.stream().map(questionBankService::toResponseForResolvedQuestion).toList();
+    }
+
+    /** Tách 1 dòng `exercise_questions` (câu gộp cũ) thành N dòng mới, điểm chia đều (dồn phần dư làm tròn vào câu CUỐI để tổng khớp tuyệt đối), giữ nguyên vị trí/Phần/bài tập con. */
+    private void reattachSplitQuestionsInExercise(Long exerciseId, ExerciseQuestion oldRow, List<Question> newQuestions) {
+        Exercise exercise = getExerciseOrThrow(exerciseId);
+        List<ExerciseQuestion> all = exerciseQuestionRepository.findByExerciseIdOrderByDisplayOrder(exerciseId);
+        int startOrder = oldRow.getDisplayOrder();
+        BigDecimal totalPoints = oldRow.getPoints();
+        BigDecimal each = totalPoints.divide(BigDecimal.valueOf(newQuestions.size()), 2, RoundingMode.HALF_UP);
+
+        exerciseQuestionRepository.delete(oldRow);
+        BigDecimal assignedSoFar = BigDecimal.ZERO;
+        List<ExerciseQuestion> newRows = new ArrayList<>();
+        for (int i = 0; i < newQuestions.size(); i++) {
+            ExerciseQuestion eq = new ExerciseQuestion();
+            eq.setExercise(exercise);
+            eq.setQuestion(newQuestions.get(i));
+            BigDecimal points = (i == newQuestions.size() - 1) ? totalPoints.subtract(assignedSoFar) : each;
+            eq.setPoints(points);
+            assignedSoFar = assignedSoFar.add(points);
+            eq.setSection(oldRow.getSection());
+            eq.setPartLabel(oldRow.getPartLabel());
+            newRows.add(eq);
+        }
+
+        List<ExerciseQuestion> remaining = new ArrayList<>(all);
+        remaining.remove(oldRow);
+        int insertionIndex = 0;
+        while (insertionIndex < remaining.size() && remaining.get(insertionIndex).getDisplayOrder() < startOrder) {
+            insertionIndex++;
+        }
+        remaining.addAll(insertionIndex, newRows);
+        for (int i = 0; i < remaining.size(); i++) {
+            remaining.get(i).setDisplayOrder(i + 1);
+        }
+        exerciseQuestionRepository.saveAll(remaining);
+    }
+
+    /**
+     * Bổ sung ngoài SDD gốc, đã xác nhận với người dùng 2026-11-28 — NGƯỢC LẠI {@link #splitMergedWordBankQuestion}:
+     * gộp N câu WORD_BANK 1-ô ĐỨNG RIÊNG (không groupKey) đã chọn thành lại 1 câu WORD_BANK N-ô duy nhất.
+     * Lý do cần: 1 "Hộp từ vựng" (wordBankOptions) chỉ hiện ĐÚNG 1 lần khi nằm trong 1 câu duy nhất —
+     * tách thành N câu riêng thì không có chỗ nào hiện hộp DÙNG CHUNG cho cả N câu nữa (mỗi câu độc lập,
+     * xem Javadoc "Sửa cả khung" — mỗi phần giữa 2 đường kẻ ngang là 1 câu riêng, không chia sẻ gì với
+     * phần khác). GV thêm "Hộp từ vựng" vào 1 trong N câu rồi gộp lại — hộp đó được giữ nguyên.
+     *
+     * CHỈ gộp được câu đang dùng DUY NHẤT trong chính Bài này (không dùng ở Bài nào khác) — tránh để Bài
+     * khác trỏ vào câu đã bị archive mà không hay (đúng lớp bug đã gặp ở migration trước).
+     */
+    @Transactional
+    public QuestionResponse mergeWordBankQuestionsIntoOne(Long exerciseId, List<Long> exerciseQuestionIds, Long actorUserId) {
+        if (exerciseQuestionIds == null || exerciseQuestionIds.size() < 2) {
+            throw new IllegalArgumentException("Cần chọn ít nhất 2 câu để gộp thành 1 câu.");
+        }
+        getExerciseOrThrow(exerciseId);
+        List<ExerciseQuestion> all = exerciseQuestionRepository.findByExerciseIdOrderByDisplayOrder(exerciseId);
+        Set<Long> wanted = new java.util.HashSet<>(exerciseQuestionIds);
+        List<ExerciseQuestion> selected = all.stream().filter(eq -> wanted.contains(eq.getId())).toList();
+        if (selected.size() != wanted.size()) {
+            throw new ResourceNotFoundException("error.exercise.questionNotFoundSimple",
+                    new Object[]{exerciseQuestionIds}, "Không tìm thấy 1 hoặc nhiều câu hỏi (exerciseQuestionId) trong đề id=" + exerciseId + ".");
+        }
+
+        List<Question> oldQuestions = new ArrayList<>();
+        for (ExerciseQuestion eq : selected) {
+            Question q = eq.getQuestion();
+            if (q.getQuestionType() != Question.QuestionType.WORD_BANK || q.getGroupKey() != null) {
+                throw new IllegalArgumentException("Câu #" + q.getId() + " không phải WORD_BANK đứng riêng — không gộp được.");
+            }
+            long usedElsewhere = exerciseQuestionRepository.findByQuestionIdIn(List.of(q.getId())).stream()
+                    .filter(other -> !other.getExercise().getId().equals(exerciseId))
+                    .count();
+            if (usedElsewhere > 0) {
+                throw new IllegalArgumentException("Câu #" + q.getId() + " đang dùng ở Bài khác — không gộp được (sẽ làm Bài đó trỏ vào câu bị lưu trữ).");
+            }
+            oldQuestions.add(q);
+        }
+
+        Question first = oldQuestions.get(0);
+        StringBuilder mergedContent = new StringBuilder();
+        List<Object> blanks = new ArrayList<>();
+        List<String> wordBankOptions = null;
+        List<String> explanations = new ArrayList<>();
+        for (Question q : oldQuestions) {
+            mergedContent.append(q.getContent() == null ? "" : q.getContent());
+            Object b = q.getStructuredContent() == null ? null : q.getStructuredContent().get("blanks");
+            if (b instanceof List<?> list) {
+                blanks.addAll(list);
+            }
+            if (wordBankOptions == null) {
+                Object wb = q.getStructuredContent() == null ? null : q.getStructuredContent().get("wordBankOptions");
+                if (wb instanceof List<?> list && !list.isEmpty()) {
+                    wordBankOptions = list.stream().map(String::valueOf).toList();
+                }
+            }
+            if (q.getExplanation() != null && !q.getExplanation().isBlank()) {
+                explanations.add(q.getExplanation().trim());
+            }
+        }
+        BigDecimal totalPoints = selected.stream().map(ExerciseQuestion::getPoints).reduce(BigDecimal.ZERO, BigDecimal::add);
+
+        Map<String, Object> structuredContent = new LinkedHashMap<>();
+        structuredContent.put("blanks", blanks);
+        if (wordBankOptions != null) {
+            structuredContent.put("wordBankOptions", wordBankOptions);
+        }
+
+        CreateQuestionRequest request = new CreateQuestionRequest(
+                first.getQuestionBank().getId(), Question.QuestionType.WORD_BANK.name(),
+                first.getSkill() == null ? null : first.getSkill().name(),
+                first.getDifficulty() == null ? null : first.getDifficulty().name(),
+                mergedContent.toString(), first.getAudioUrl(), null, null,
+                explanations.isEmpty() ? null : String.join("\n\n", explanations), null,
+                totalPoints, null, null, structuredContent, null, null);
+        QuestionResponse created = questionBankService.createQuestionInBank(first.getQuestionBank(), request, actorUserId, false);
+
+        // Lưới an toàn THẬT SỰ — rollback TOÀN BỘ (kể cả câu mới vừa tạo) nếu bất kỳ câu nào trong N câu
+        // đã có student_answers, xem Javadoc archiveQuestionsSafely.
+        questionBankService.archiveQuestionsSafely(oldQuestions, actorUserId);
+
+        Question newQuestion = questionRepository.findById(created.id())
+                .orElseThrow(() -> new ResourceNotFoundException("error.questionBank.questionNotFound",
+                        new Object[]{created.id()}, "Không tìm thấy câu hỏi vừa tạo id=" + created.id()));
+        int startOrder = selected.stream().mapToInt(ExerciseQuestion::getDisplayOrder).min().orElseThrow();
+        ExerciseQuestion newRow = new ExerciseQuestion();
+        newRow.setExercise(selected.get(0).getExercise());
+        newRow.setQuestion(newQuestion);
+        newRow.setPoints(totalPoints);
+        newRow.setSection(selected.get(0).getSection());
+        newRow.setPartLabel(selected.get(0).getPartLabel());
+
+        exerciseQuestionRepository.deleteAll(selected);
+        List<ExerciseQuestion> remaining = new ArrayList<>(all);
+        remaining.removeAll(selected);
+        int insertionIndex = 0;
+        while (insertionIndex < remaining.size() && remaining.get(insertionIndex).getDisplayOrder() < startOrder) {
+            insertionIndex++;
+        }
+        remaining.add(insertionIndex, newRow);
+        for (int i = 0; i < remaining.size(); i++) {
+            remaining.get(i).setDisplayOrder(i + 1);
+        }
+        exerciseQuestionRepository.saveAll(remaining);
+
+        return questionBankService.toResponseForResolvedQuestion(newQuestion);
+    }
+
+    /**
      * Sửa dữ liệu 1 lần (2026-11-18, đã xác nhận với người dùng qua ảnh chụp) — các Bài đã migrate
      * TRƯỚC KHI fix {@link #reattachFillInBlankGroupInExercise} ở trên (chạy dryRun=false trước khi
      * phát hiện bug "nhảy số Câu 1 → Câu 11") đang có {@code display_order} bị HỞ. Đánh số lại TOÀN BỘ
@@ -592,10 +823,6 @@ public class ExerciseService {
             throw new IllegalArgumentException("Cần chọn ít nhất 2 câu để gộp thành 1 nhóm.");
         }
         Exercise exercise = getExerciseOrThrow(exerciseId);
-        if (exercise.getStatus() != Exercise.Status.DRAFT) {
-            throw new IllegalArgumentException(
-                    "Đề này đã Publish — không gộp nhóm được nữa, chỉ gộp được khi còn Nháp (DRAFT).");
-        }
         List<ExerciseQuestion> all = exerciseQuestionRepository.findByExerciseIdOrderByDisplayOrder(exerciseId);
         java.util.Set<Long> wanted = new java.util.HashSet<>(questionIds);
         List<ExerciseQuestion> selected = all.stream().filter(eq -> wanted.contains(eq.getQuestion().getId())).toList();
@@ -651,6 +878,48 @@ public class ExerciseService {
         exerciseQuestionRepository.saveAll(reordered);
 
         return selected.stream().map(eq -> questionBankService.toResponseForResolvedQuestion(eq.getQuestion())).toList();
+    }
+
+    /**
+     * Bổ sung ngoài SDD gốc, đã xác nhận với người dùng 2026-11-28 — gán/gỡ nhãn "Phần A/B..." cho N
+     * câu đã chọn trong 1 Bài (xem Javadoc ExerciseQuestion.partLabel). Khác hẳn
+     * {@link #mergeQuestionsIntoMultipartGroup}/{@link #updateQuestionPoints}: KHÔNG chặn theo
+     * {@code exercise.getStatus()} — nhãn Phần thuần hiển thị, không ảnh hưởng điểm/đáp án đã chấm, cần
+     * sửa được cả khi Bài đã Publish/đã có học sinh làm bài.
+     */
+    @Transactional
+    public List<ExerciseQuestionResponse> assignQuestionsToPart(Long exerciseId, AssignExerciseQuestionsToPartRequest request, Long actorUserId) {
+        getExerciseOrThrow(exerciseId);
+        List<ExerciseQuestion> all = exerciseQuestionRepository.findByExerciseIdOrderByDisplayOrder(exerciseId);
+        java.util.Set<Long> wanted = new java.util.HashSet<>(request.exerciseQuestionIds());
+        List<ExerciseQuestion> selected = all.stream().filter(eq -> wanted.contains(eq.getId())).toList();
+        if (selected.size() != wanted.size()) {
+            throw new ResourceNotFoundException("error.exercise.questionNotFoundSimple",
+                    new Object[]{request.exerciseQuestionIds()},
+                    "Không tìm thấy 1 hoặc nhiều câu hỏi (exerciseQuestionId) trong đề id=" + exerciseId + ".");
+        }
+        String label = request.partLabel() == null || request.partLabel().isBlank() ? null : request.partLabel().trim();
+        if (label != null) {
+            // Dồn các câu được chọn về LIỀN NHAU, bắt đầu từ đúng vị trí câu ĐẦU TIÊN trong số chúng —
+            // mirror đúng đoạn dồn vị trí của mergeQuestionsIntoMultipartGroup ở trên: FE chỉ gom hiển
+            // thị được các câu LIỀN NHAU cùng partLabel, giống hệt lý do groupKey cần liền nhau.
+            int firstSelectedPos = all.indexOf(selected.get(0));
+            int insertionPoint = 0;
+            for (int i = 0; i < firstSelectedPos; i++) {
+                if (!selected.contains(all.get(i))) insertionPoint++;
+            }
+            List<ExerciseQuestion> nonSelected = new java.util.ArrayList<>(all);
+            nonSelected.removeAll(selected);
+            List<ExerciseQuestion> reordered = new java.util.ArrayList<>(nonSelected.subList(0, insertionPoint));
+            reordered.addAll(selected);
+            reordered.addAll(nonSelected.subList(insertionPoint, nonSelected.size()));
+            for (int i = 0; i < reordered.size(); i++) {
+                reordered.get(i).setDisplayOrder(i + 1);
+            }
+            exerciseQuestionRepository.saveAll(reordered);
+        }
+        selected.forEach(eq -> eq.setPartLabel(label));
+        return exerciseQuestionRepository.saveAll(selected).stream().map(this::toResponse).toList();
     }
 
     /** UC-24/UC-27: HS chỉ xem được đề ASSIGNED nếu có assignment ACTIVE khớp lớp đang học; SELF_PRACTICE/MOCK_TEST/SKILL_PRACTICE mở tự do khi đã PUBLISHED. Actor không phải học sinh (GV/Staff) xem được mọi đề. */
@@ -1060,7 +1329,7 @@ public class ExerciseService {
                 question.getAudioUrl(), referencePassage,
                 shuffledStructuredContent(question), question.getGroupKey(), question.getImageUrl(),
                 eq.getSection() == null ? null : eq.getSection().getId(), question.getDisplayNumberLabel(),
-                multipleAnswerRequiredCount);
+                multipleAnswerRequiredCount, eq.getPartLabel());
     }
 
     /**

@@ -1,5 +1,5 @@
 import React, { Suspense, lazy, useEffect, useRef, useState } from "react";
-import { ChevronDown, ChevronRight, ClipboardList, Download, Layers, Pencil, Plus, Trash2, Upload, Users, X } from "lucide-react";
+import { ChevronDown, ChevronRight, ClipboardList, Download, Layers, Pencil, Plus, Scissors, Trash2, Upload, Users, X } from "lucide-react";
 import { useTranslation } from "react-i18next";
 import { ApiError } from "@/lib/apiClient";
 import { useApp } from "@/context/AppContext";
@@ -19,6 +19,9 @@ import {
   UpdateExamRequest,
   UpdateExerciseRequest,
   assignExamToClass,
+  assignExerciseQuestionsToPart,
+  mergeWordBankQuestionsIntoOne,
+  splitMergedWordBankQuestion,
   createExam,
   deleteExam,
   deleteExercise,
@@ -1005,12 +1008,13 @@ function ExerciseRow({
   const canExport = hasPermission("lms.exercise.update");
   const [removingId, setRemovingId] = useState<number | null>(null);
   const [error, setError] = useState<string | null>(null);
-  const { confirmDialog } = useDialog();
+  const { confirmDialog, promptDialog } = useDialog();
   /**
    * Bổ sung ngoài SDD gốc, đã xác nhận với người dùng 2026-10-19 — chọn nhiều câu hỏi để gỡ cùng lúc
    * (trước đây chỉ gỡ được từng câu 1, chậm khi cần dọn nhiều câu trong 1 Bài dài).
    */
   const [selectedIds, setSelectedIds] = useState<Set<number>>(new Set());
+  const [assigningPart, setAssigningPart] = useState(false);
   const [removingSelected, setRemovingSelected] = useState(false);
   const toggleSelected = (id: number) => {
     setSelectedIds((prev) => {
@@ -1129,6 +1133,136 @@ function ExerciseRow({
       setError(err instanceof ApiError ? err.message : "Gộp nhóm thất bại.");
     } finally {
       setMergingSelected(false);
+    }
+  };
+
+  /**
+   * Bổ sung ngoài SDD gốc, đã xác nhận với người dùng 2026-11-28 — gán N câu đã chọn vào 1 "Phần"
+   * (VD "A. Circle the correct grammatical option..."), hiển thị nested thành 1 khung riêng (xem
+   * groupByPartLabel ở ExerciseStudentPreviewModal.tsx). KHÔNG giới hạn theo trạng thái Bài (khác
+   * handleMergeSelected/handleRemoveSelected — nhãn Phần thuần hiển thị, không ảnh hưởng điểm/đáp án).
+   */
+  const handleAssignPart = async () => {
+    if (!questions || selectedIds.size === 0) return;
+    const label = await promptDialog("Nhập tên Phần (VD: A. Circle the correct grammatical option...):", {
+      required: true
+    });
+    if (label == null) return;
+    setAssigningPart(true);
+    setError(null);
+    try {
+      const ids = Array.from(selectedIds);
+      await assignExerciseQuestionsToPart(exercise.id, ids, label);
+      const refreshed = await listExerciseQuestions(exercise.id);
+      setQuestions(refreshed);
+      setSelectedIds(new Set());
+      showToast("Đã gán Phần.");
+    } catch (err) {
+      setError(err instanceof ApiError ? err.message : "Gán Phần thất bại.");
+    } finally {
+      setAssigningPart(false);
+    }
+  };
+
+  /** Gỡ các câu đã chọn khỏi Phần hiện tại — quay về hiển thị phẳng. */
+  const handleRemoveFromPart = async () => {
+    if (!questions || selectedIds.size === 0) return;
+    setAssigningPart(true);
+    setError(null);
+    try {
+      const ids = Array.from(selectedIds);
+      await assignExerciseQuestionsToPart(exercise.id, ids, null);
+      const refreshed = await listExerciseQuestions(exercise.id);
+      setQuestions(refreshed);
+      setSelectedIds(new Set());
+      showToast("Đã gỡ khỏi Phần.");
+    } catch (err) {
+      setError(err instanceof ApiError ? err.message : "Gỡ khỏi Phần thất bại.");
+    } finally {
+      setAssigningPart(false);
+    }
+  };
+
+  /**
+   * Bổ sung ngoài SDD gốc, đã xác nhận với người dùng 2026-11-28 — đổi tên/xóa nhãn Phần áp dụng cho
+   * TOÀN BỘ câu đang thuộc Phần đó (lấy sẵn từ `partMembers` tính trước khi map, không bắt GV tự chọn
+   * lại từng câu) — thao tác ngay trên tiêu đề Phần thay vì qua checkbox chọn-nhiều.
+   */
+  const handleRenamePart = async (partMembers: ExerciseQuestionResponse[], currentLabel: string) => {
+    const label = await promptDialog("Đổi tên Phần:", { defaultValue: currentLabel, required: true });
+    if (label == null || label === currentLabel) return;
+    setAssigningPart(true);
+    setError(null);
+    try {
+      await assignExerciseQuestionsToPart(exercise.id, partMembers.map((q) => q.id), label);
+      const refreshed = await listExerciseQuestions(exercise.id);
+      setQuestions(refreshed);
+      showToast("Đã đổi tên Phần.");
+    } catch (err) {
+      setError(err instanceof ApiError ? err.message : "Đổi tên Phần thất bại.");
+    } finally {
+      setAssigningPart(false);
+    }
+  };
+
+  const handleDeletePart = async (partMembers: ExerciseQuestionResponse[]) => {
+    if (!(await confirmDialog(`Xóa nhãn Phần cho cả ${partMembers.length} câu? Các câu vẫn giữ nguyên, chỉ gỡ khỏi Phần.`, { danger: true }))) return;
+    setAssigningPart(true);
+    setError(null);
+    try {
+      await assignExerciseQuestionsToPart(exercise.id, partMembers.map((q) => q.id), null);
+      const refreshed = await listExerciseQuestions(exercise.id);
+      setQuestions(refreshed);
+      showToast("Đã xóa nhãn Phần.");
+    } catch (err) {
+      setError(err instanceof ApiError ? err.message : "Xóa nhãn Phần thất bại.");
+    } finally {
+      setAssigningPart(false);
+    }
+  };
+
+  /**
+   * Bổ sung ngoài SDD gốc, đã xác nhận với người dùng 2026-11-28 — tách 1 câu WORD_BANK đã gộp nhiều ô
+   * thành lại N câu riêng, xem Javadoc ExerciseService#splitMergedWordBankQuestion. Backend tự báo lỗi
+   * nếu câu chỉ có 1 ô hoặc đã có học sinh làm — hiện lỗi đó vào banner error như mọi nút khác.
+   */
+  const [splittingQuestionId, setSplittingQuestionId] = useState<number | null>(null);
+  const handleSplitWordBank = async (q: ExerciseQuestionResponse) => {
+    if (!(await confirmDialog(`Tách câu này thành nhiều câu riêng (mỗi dòng/ô trống thành 1 câu)? Không hoàn tác tự động được.`, { danger: true }))) return;
+    setSplittingQuestionId(q.id);
+    setError(null);
+    try {
+      await splitMergedWordBankQuestion(exercise.id, q.id);
+      const refreshed = await listExerciseQuestions(exercise.id);
+      setQuestions(refreshed);
+      showToast("Đã tách thành câu riêng.");
+    } catch (err) {
+      setError(err instanceof ApiError ? err.message : "Tách câu thất bại.");
+    } finally {
+      setSplittingQuestionId(null);
+    }
+  };
+
+  /**
+   * Bổ sung ngoài SDD gốc, đã xác nhận với người dùng 2026-11-28 — ngược lại handleSplitWordBank: gộp
+   * N câu WORD_BANK 1-ô đã chọn thành 1 câu. Dùng khi cần 1 "Hộp từ vựng" dùng chung hiện đúng 1 lần.
+   */
+  const [mergingWordBank, setMergingWordBank] = useState(false);
+  const handleMergeWordBank = async () => {
+    if (!questions || selectedIds.size < 2) return;
+    if (!(await confirmDialog(`Gộp ${selectedIds.size} câu đã chọn thành 1 câu duy nhất? Không hoàn tác tự động được.`, { danger: true }))) return;
+    setMergingWordBank(true);
+    setError(null);
+    try {
+      await mergeWordBankQuestionsIntoOne(exercise.id, Array.from(selectedIds));
+      const refreshed = await listExerciseQuestions(exercise.id);
+      setQuestions(refreshed);
+      setSelectedIds(new Set());
+      showToast("Đã gộp thành 1 câu.");
+    } catch (err) {
+      setError(err instanceof ApiError ? err.message : "Gộp câu thất bại.");
+    } finally {
+      setMergingWordBank(false);
     }
   };
 
@@ -1444,7 +1578,7 @@ function ExerciseRow({
             <p className="text-[13px] text-slate-400 italic">{t("assignPage.exerciseRow.noQuestions")}</p>
           ) : (
             <div className="space-y-1.5">
-              {canManage && exercise.status === "DRAFT" && (
+              {canManage && (
                 <div className="flex items-center justify-between gap-3 pb-1">
                   <label className="flex items-center gap-1.5 text-[12px] text-slate-400 cursor-pointer select-none">
                     <input
@@ -1458,9 +1592,50 @@ function ExerciseRow({
                     {t("assignPage.exerciseRow.selectAll")}
                   </label>
                   <div className="flex items-center gap-3">
+                    {/* Bổ sung ngoài SDD gốc, đã xác nhận với người dùng 2026-11-28 — gán/gỡ nhãn "Phần
+                        A/B..." KHÔNG giới hạn theo trạng thái Bài (khác 2 nút Gộp/Xoá bên dưới). */}
+                    {selectedIds.size > 0 && (
+                      <button
+                        onClick={handleAssignPart}
+                        disabled={assigningPart}
+                        className="text-[12px] font-bold text-indigo-600 hover:underline disabled:opacity-50 whitespace-nowrap"
+                      >
+                        {assigningPart ? "Đang gán..." : `Gán vào Phần... (${selectedIds.size})`}
+                      </button>
+                    )}
+                    {selectedIds.size > 0 && (
+                      <button
+                        onClick={handleRemoveFromPart}
+                        disabled={assigningPart}
+                        className="text-[12px] font-bold text-slate-500 hover:underline disabled:opacity-50 whitespace-nowrap"
+                      >
+                        Gỡ khỏi Phần
+                      </button>
+                    )}
                     {/* "Gộp thành 1 nhóm" (2026-11-17, đã xác nhận với người dùng) — gộp N câu đứng
-                        riêng (chưa từng nhóm) thành 1 nhóm "bài nhiều phần" để dùng "Sửa cả khung". */}
-                    {selectedIds.size >= 2 && (
+                        riêng (chưa từng nhóm) thành 1 nhóm "bài nhiều phần" để dùng "Sửa cả khung".
+                        Bổ sung 2026-11-28, đã xác nhận với người dùng — ẩn nút này khi CẢ các câu đang
+                        chọn đã CÙNG thuộc 1 nhóm multipart rồi (đã có "Sửa cả khung" ở trên, gộp lại
+                        không còn ý nghĩa gì). */}
+                    {/* Bổ sung ngoài SDD gốc, đã xác nhận với người dùng 2026-11-28 — gộp N câu WORD_BANK
+                        1-ô đứng riêng thành 1 câu (ngược lại nút ✂️ Tách), KHÔNG giới hạn DRAFT (lưới an
+                        toàn thật nằm ở archiveQuestionsSafely, mirror assignQuestionsToPart). */}
+                    {selectedIds.size >= 2
+                      && questions?.filter((q) => selectedIds.has(q.id)).every((q) => q.questionType === "WORD_BANK" && !q.groupKey) && (
+                      <button
+                        onClick={handleMergeWordBank}
+                        disabled={mergingWordBank}
+                        className="text-[12px] font-bold text-teal-600 hover:underline disabled:opacity-50 whitespace-nowrap"
+                      >
+                        {mergingWordBank ? "Đang gộp..." : `Gộp thành 1 câu (${selectedIds.size})`}
+                      </button>
+                    )}
+                    {/* Bỏ giới hạn `exercise.status === "DRAFT"` (2026-11-30, đã xác nhận với người dùng)
+                        — lưới an toàn THẬT nằm ở studentAnswerRepository.existsByQuestionId bên trong
+                        mergeQuestionsIntoMultipartGroup (chặn ngay khi bấm, trước khi đổi groupKey),
+                        mirror đúng lý do đã bỏ DRAFT-only cho 3 thao tác khác ở trên. */}
+                    {selectedIds.size >= 2
+                      && !questions?.filter((q) => selectedIds.has(q.id)).every((q) => q.groupKey?.startsWith("multipart-")) && (
                       <button
                         onClick={handleMergeSelected}
                         disabled={mergingSelected}
@@ -1469,7 +1644,7 @@ function ExerciseRow({
                         {mergingSelected ? "Đang gộp..." : `Gộp & Sửa chung (${selectedIds.size})`}
                       </button>
                     )}
-                    {selectedIds.size > 0 && (
+                    {exercise.status === "DRAFT" && selectedIds.size > 0 && (
                       <button
                         onClick={handleRemoveSelected}
                         disabled={removingSelected}
@@ -1498,10 +1673,50 @@ function ExerciseRow({
                   }
                   firstOfMultipartGroup.set(q.id, members);
                 }
+                // Bổ sung ngoài SDD gốc, đã xác nhận với người dùng 2026-11-28 — hiện tiêu đề "Phần
+                // A/B..." 1 lần ở câu ĐẦU TIÊN của mỗi dãy liền nhau cùng partLabel, thụt lề các câu
+                // thuộc Phần để phân biệt trực quan với câu đứng ngoài Phần nào (mirror cách
+                // firstOfMultipartGroup ở trên tính trước khi map). Lưu kèm TOÀN BỘ câu trong Phần đó
+                // (không chỉ câu đầu) để nút "Đổi tên"/"Xóa nhãn" trên tiêu đề áp dụng cho CẢ Phần,
+                // không bắt GV phải tự chọn lại từng câu như lúc gán ban đầu.
+                const firstOfPart = new Map<number, ExerciseQuestionResponse[]>();
+                for (let i = 0; i < sortedQuestions.length; i++) {
+                  const q = sortedQuestions[i];
+                  if (!q.partLabel) continue;
+                  if (i > 0 && sortedQuestions[i - 1].partLabel === q.partLabel) continue;
+                  const members = [q];
+                  for (let j = i + 1; j < sortedQuestions.length && sortedQuestions[j].partLabel === q.partLabel; j++) {
+                    members.push(sortedQuestions[j]);
+                  }
+                  firstOfPart.set(q.id, members);
+                }
                 return sortedQuestions.map((q) => {
                   const groupMembers = firstOfMultipartGroup.get(q.id);
+                  const partMembers = firstOfPart.get(q.id);
                   return (
                 <React.Fragment key={q.id}>
+                {partMembers && (
+                  <div className="flex items-center justify-between gap-2 pt-2 first:pt-0">
+                    <h4 className="text-[13px] font-black text-ink">{q.partLabel}</h4>
+                    {canManage && (
+                      <span className="flex items-center gap-2 shrink-0">
+                        <button
+                          onClick={() => handleRenamePart(partMembers, q.partLabel!)}
+                          className="text-[11px] font-bold text-indigo-600 hover:underline whitespace-nowrap"
+                        >
+                          Đổi tên
+                        </button>
+                        <button
+                          onClick={() => handleDeletePart(partMembers)}
+                          className="text-[11px] font-bold text-rose-600 hover:underline whitespace-nowrap"
+                        >
+                          Xóa nhãn
+                        </button>
+                      </span>
+                    )}
+                  </div>
+                )}
+                <div className={q.partLabel ? "pl-3 border-l-2 border-slate-200" : undefined}>
                 {groupMembers && canManage && exercise.status === "DRAFT" && (
                   <div className="flex items-center justify-end pb-0.5">
                     <button
@@ -1515,7 +1730,7 @@ function ExerciseRow({
                 )}
                   <div key={q.id} className="text-[13px] text-slate-600 flex items-center justify-between gap-3 border-b border-slate-50 pb-1">
                     <span className="flex items-center gap-2 min-w-0">
-                      {canManage && exercise.status === "DRAFT" && (
+                      {canManage && (
                         <input
                           type="checkbox"
                           checked={selectedIds.has(q.id)}
@@ -1545,28 +1760,47 @@ function ExerciseRow({
                         <span className="text-slate-400">{q.points}</span>
                       )}
                       <span className="text-slate-400">{t("common.pointsSuffix")}</span>
-                      {canManage && (
-                        <button
-                          onClick={() => handleEditQuestion(q)}
-                          disabled={loadingEditQuestionId === q.id}
-                          className="p-0.5 text-slate-300 hover:text-brand-red disabled:opacity-50"
-                          title={t("assignPage.exerciseRow.editQuestionTooltip")}
-                        >
-                          <Pencil className="w-3 h-3" />
-                        </button>
-                      )}
-                      {canManage && exercise.status === "DRAFT" && (
-                        <button
-                          onClick={() => handleRemoveQuestion(q)}
-                          disabled={removingId === q.id}
-                          className="p-0.5 text-slate-300 hover:text-rose-600 disabled:opacity-50"
-                          title={t("assignPage.exerciseRow.removeQuestionTooltip")}
-                        >
-                          <X className="w-3 h-3" />
-                        </button>
+                      {/* Bổ sung ngoài SDD gốc, đã xác nhận với người dùng 2026-11-28 — câu thuộc nhóm
+                          "bài nhiều phần" (multipart-, xem "Sửa cả khung" ở trên) đã có đường sửa RIÊNG
+                          cho CẢ NHÓM — ẩn Sửa/Tách/Gỡ từng câu con để đỡ rối, tránh 2 đường sửa chồng
+                          nhau (sửa 1 câu con lẻ ra ngoài "Sửa cả khung" không phản ánh đúng ý group). */}
+                      {!q.groupKey?.startsWith("multipart-") && (
+                        <>
+                          {canManage && (
+                            <button
+                              onClick={() => handleEditQuestion(q)}
+                              disabled={loadingEditQuestionId === q.id}
+                              className="p-0.5 text-slate-300 hover:text-brand-red disabled:opacity-50"
+                              title={t("assignPage.exerciseRow.editQuestionTooltip")}
+                            >
+                              <Pencil className="w-3 h-3" />
+                            </button>
+                          )}
+                          {canManage && q.questionType === "WORD_BANK" && (
+                            <button
+                              onClick={() => handleSplitWordBank(q)}
+                              disabled={splittingQuestionId === q.id}
+                              className="p-0.5 text-slate-300 hover:text-indigo-600 disabled:opacity-50"
+                              title="Tách thành nhiều câu riêng (mỗi dòng/ô trống → 1 câu)"
+                            >
+                              <Scissors className="w-3 h-3" />
+                            </button>
+                          )}
+                          {canManage && exercise.status === "DRAFT" && (
+                            <button
+                              onClick={() => handleRemoveQuestion(q)}
+                              disabled={removingId === q.id}
+                              className="p-0.5 text-slate-300 hover:text-rose-600 disabled:opacity-50"
+                              title={t("assignPage.exerciseRow.removeQuestionTooltip")}
+                            >
+                              <X className="w-3 h-3" />
+                            </button>
+                          )}
+                        </>
                       )}
                     </span>
                   </div>
+                </div>
                 </React.Fragment>
                   );
                 });
