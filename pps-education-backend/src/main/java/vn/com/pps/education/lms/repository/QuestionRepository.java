@@ -151,4 +151,12 @@ public interface QuestionRepository extends JpaRepository<Question, Long> {
      * {@code SentenceBuildingChunkOrderBackfiller}.
      */
     List<Question> findByQuestionTypeAndGroupKeyIsNullAndStatus(Question.QuestionType questionType, Question.Status status);
+
+    /**
+     * Fix bug thật 2026-11-30, đã xác nhận với người dùng qua ảnh chụp — câu SENTENCE_BUILDING ĐÃ gộp
+     * vào nhóm "multipart-..." (qua "Gộp & Sửa chung") vẫn cần backfill {@code chunkOrder} y hệt câu
+     * đứng riêng (groupKey không liên quan gì tới thứ tự xáo trộn hiển thị) — trước đây
+     * {@link #findByQuestionTypeAndGroupKeyIsNullAndStatus} bỏ sót hẳn các câu này.
+     */
+    List<Question> findByQuestionTypeAndStatus(Question.QuestionType questionType, Question.Status status);
 }
