@@ -139,6 +139,65 @@ public class ExamQuestionService {
                 .toList();
     }
 
+    /**
+     * Bổ sung ngoài SDD gốc, đã xác nhận với người dùng 2026-11-17 — "Sửa cả khung": lấy lại đúng N
+     * câu của 1 nhóm "bài nhiều phần" (groupKey bắt đầu "multipart-") để FE dựng lại HTML gốc (nối
+     * bằng đường kẻ ngang) mở trong CKE. Chỉ cho nhóm multipart — Bảng lưới/Cloze (groupKey "grid-"/
+     * "cloze-") có nội dung câu con đã bị rút gọn, không dựng lại được, không gọi hàm này cho chúng.
+     */
+    @Transactional(readOnly = true)
+    public List<QuestionResponse> loadCkeditorMultipartGroupForEdit(Long examId, String groupKey) {
+        Exam exam = examOrThrow(examId);
+        if (!groupKey.startsWith("multipart-")) {
+            throw new IllegalArgumentException("Chỉ nhóm \"bài nhiều phần\" mới sửa cả khung được.");
+        }
+        List<Question> questions = questionRepository.findByQuestionBankIdAndGroupKeyAndStatusOrderByIdAsc(exam.getQuestionBank().getId(), groupKey, Question.Status.ACTIVE);
+        if (questions.isEmpty()) {
+            throw new ResourceNotFoundException("error.questionBank.questionNotFound", new Object[]{groupKey},
+                    "Không tìm thấy nhóm câu hỏi groupKey=" + groupKey + " trong đề này.");
+        }
+        return questions.stream().map(questionBankService::toResponseForResolvedQuestion).toList();
+    }
+
+    /**
+     * Bổ sung ngoài SDD gốc, đã xác nhận với người dùng 2026-11-17 — "Sửa cả khung": lưu trữ (archive)
+     * toàn bộ N câu cũ của nhóm (chặn ngay nếu bất kỳ câu nào đã có học sinh làm — xem
+     * {@link QuestionBankService#archiveQuestionsSafely}), rồi tạo lại M câu mới từ HTML GV vừa sửa,
+     * DÙNG LẠI đúng groupKey cũ (không sinh nhóm mới). Việc gỡ/gắn lại exercise_questions cho đúng Bài
+     * do FE tự làm sau khi nhận kết quả (mirror createCkeditorMultipartQuestions — Service này chỉ lo
+     * tầng Ngân hàng, không biết câu đang gắn Bài nào).
+     *
+     * Fix bug thật 2026-11-27 (đã xác nhận với người dùng qua ảnh chụp — gộp "Ex. 2" Phần A+B xong, bấm
+     * bút chì sửa nhanh câu kết quả lại nhảy vào form cũ thay vì CKE) — khi M=1 (gộp cả nhóm về ĐÚNG 1
+     * câu), GIỮ groupKey cũ là thừa: {@code isCkeditorAuthoredQuestion} (FE blankParser.ts) coi MỌI câu
+     * có groupKey là "thuộc nhóm", luôn mở form cũ bất kể câu đó có phải CKE hay không — với group
+     * M=1 không còn ý nghĩa gộp nhóm gì nữa. Gán {@code groupKey=null} cho câu DUY NHẤT đó để các nơi
+     * sửa nhanh theo từng dòng (ExerciseAssignPage.tsx/QuestionBankPage.tsx) nhận đúng là câu CKE đơn lẻ.
+     */
+    @Transactional
+    public List<QuestionResponse> updateCkeditorMultipartQuestions(Long examId, String groupKey,
+                                                                     CreateCkeditorGroupExamQuestionRequest request, Long actorUserId) {
+        Exam exam = examOrThrow(examId);
+        if (!groupKey.startsWith("multipart-")) {
+            throw new IllegalArgumentException("Chỉ nhóm \"bài nhiều phần\" mới sửa cả khung được.");
+        }
+        List<Question> old = questionRepository.findByQuestionBankIdAndGroupKeyAndStatusOrderByIdAsc(exam.getQuestionBank().getId(), groupKey, Question.Status.ACTIVE);
+        if (old.isEmpty()) {
+            throw new ResourceNotFoundException("error.questionBank.questionNotFound", new Object[]{groupKey},
+                    "Không tìm thấy nhóm câu hỏi groupKey=" + groupKey + " trong đề này.");
+        }
+        questionBankService.archiveQuestionsSafely(old, actorUserId);
+        List<CreateQuestionRequest> resolved = questionBankService.buildCkeditorMultipartRequests(
+                exam.getQuestionBank().getId(), request.html(), request.difficulty(), request.explanation(),
+                request.defaultPoints(), groupKey);
+        if (resolved.size() == 1) {
+            resolved = List.of(questionBankService.withGroupKey(resolved.get(0), null));
+        }
+        return resolved.stream()
+                .map(r -> questionBankService.createQuestionInBank(exam.getQuestionBank(), r, actorUserId, false))
+                .toList();
+    }
+
     @Transactional
     public QuestionResponse updateQuestion(Long examId, Long questionId,
                                            UpdateQuestionRequest request, Long actorUserId) {

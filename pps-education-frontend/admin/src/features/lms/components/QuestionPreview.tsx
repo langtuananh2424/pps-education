@@ -69,7 +69,7 @@ export function ChoiceButtons({
             <div className="w-full aspect-[4/3] bg-white flex items-center justify-center overflow-hidden">
               <img src={c.imageUrl ?? undefined} alt={c.content} className="max-w-full max-h-full object-contain" />
             </div>
-            <span className="flex items-center gap-1 px-2 py-1.5 text-[13px] font-bold text-slate-700">
+            <span className="flex items-center gap-1 px-2 py-1.5 text-[13px] font-medium text-slate-700">
               <span className="text-slate-400 mr-1">{c.choiceLabel}.</span>
               {hasMeaningfulCaption(c.choiceLabel, c.content) && renderRichText(c.content)}
             </span>
@@ -85,7 +85,7 @@ export function ChoiceButtons({
           key={c.id}
           type="button"
           onClick={() => onToggle(c.id)}
-          className={`w-full text-left text-sm font-bold px-3 py-2.5 rounded-xl border transition-colors ${
+          className={`w-full text-left text-sm font-medium px-3 py-2.5 rounded-xl border transition-colors ${
             selected.has(c.id) ? "border-emerald-500 bg-emerald-50 text-emerald-800" : "border-slate-200 bg-slate-50 hover:bg-slate-100 text-slate-700"
           }`}
         >
@@ -125,16 +125,19 @@ export function QuestionImages({ imageUrl, large }: { imageUrl: string; large?: 
   if (urls.length <= 1) {
     // Bổ sung 2026-09-18 — fix bug thật (người dùng báo ảnh "vỡ"/mờ): ảnh câu hỏi thường là icon/clipart
     // nhỏ (VD ~176x284px), max-w-sm (384px) phóng to quá xa kích thước gốc gây vỡ pixel khi w-full kéo
-    // hết chiều rộng modal. Giảm mốc phóng tối đa xuống gần kích thước gốc hơn (mirror max-w-[240px] đã
-    // dùng ở TakeExerciseModal.tsx app học sinh thật).
+    // hết chiều rộng modal.
     // Bổ sung 2026-10-19 (đã xác nhận với người dùng — ANH_TRAC_NGHIEM/ANH_DIEN_TU) — {@code large}: ảnh
     // CHÍNH LÀ đề bài (chụp nguyên trang sách, chữ/bảng cần đọc được), khác hẳn ảnh minh họa nhỏ ở trên —
-    // bỏ giới hạn 240px, chỉ căn theo chiều rộng khung chứa.
+    // bỏ giới hạn, chỉ căn theo chiều rộng khung chứa.
+    // Fix bug thật 2026-11-30 (đã xác nhận với người dùng qua ảnh chụp — icon minh hoạ (VD mặt cười cho
+    // câu "Sắp xếp chữ cái") hiện quá to so với đề giấy gốc) — giảm mốc từ 520px xuống 180px, gần đúng
+    // kích thước icon/clipart thật, nhìn gọn/"xinh" hơn — mirror đổi y hệt ở TakeExerciseModal.tsx app
+    // học sinh thật (2 nơi luôn phải khớp cùng 1 mốc).
     return (
       <img
         src={urls[0] ?? imageUrl}
         alt=""
-        className={large ? "block w-full max-w-[780px] mx-auto rounded-xl border border-slate-200" : "w-full max-w-[520px] rounded-xl border border-slate-200"}
+        className={large ? "block w-full max-w-[780px] mx-auto rounded-xl border border-slate-200" : "w-full max-w-[180px] rounded-xl border border-slate-200"}
       />
     );
   }
@@ -369,7 +372,8 @@ export function SentenceBuildingPreview({ chunkPool, chunkOrder }: { chunkPool: 
 export function QuestionPreview({
   question,
   displayNumber,
-  revealAnswers = false
+  revealAnswers = false,
+  hideHeader = false
 }: {
   question: ExerciseQuestionResponse;
   displayNumber: number;
@@ -380,6 +384,14 @@ export function QuestionPreview({
    * không lộ đáp án đúng cho GV xem trước trước khi giao bài.
    */
   revealAnswers?: boolean;
+  /**
+   * Bổ sung 2026-11-27, đã xác nhận với người dùng qua ảnh chụp — câu WORD_BANK+HTML là câu DUY NHẤT
+   * của cả Bài (VD gộp "Ex. 2" Phần A+B thành 1 câu) thì nhãn "Câu N"/điểm + khung viền NGOÀI trở nên
+   * vô nghĩa (nội dung đã tự có tiêu đề "Ex. ..." + tự đánh số 1-20 riêng theo đúng sách) — ẩn hẳn
+   * header/khung khi đây là câu DUY NHẤT trong Bài (caller tự tính questions.length===1 rồi truyền
+   * xuống), chỉ còn lại đúng nội dung CKE.
+   */
+  hideHeader?: boolean;
 }) {
   const { t } = useTranslation("lms-question-authoring");
   const isChoice = CHOICE_TYPES.has(question.questionType) && question.choices.length > 0;
@@ -393,6 +405,22 @@ export function QuestionPreview({
   // án (khác Portal học sinh — CkeditorHtmlPreview vốn soạn để GV tự xem đáp án lúc soạn, dùng lại
   // nguyên ở đây là đúng, không cần ẩn gì thêm).
   if (question.questionType === "WORD_BANK" && isCkeditorHtml(question.questionContent)) {
+    // Fix bug thật 2026-11-28 (đã xác nhận với người dùng qua ảnh chụp — nhóm điền-từ-rời gộp lại có
+    // audio dùng chung bị MẤT HẲN ở "Xem trước") — 2 nhánh return SỚM này trước đây bỏ sót hẳn
+    // question.audioUrl (chỉ nhánh return CHUNG ở cuối hàm mới hiện <audio>, nhưng WORD_BANK+HTML
+    // return sớm nên không bao giờ chạy tới đó).
+    const audio = question.audioUrl && (
+      // eslint-disable-next-line jsx-a11y/media-has-caption
+      <audio controls src={question.audioUrl} className="w-full" />
+    );
+    if (hideHeader) {
+      return (
+        <div className="space-y-3">
+          {audio}
+          <CkeditorHtmlPreview authoredHtml={question.questionContent} />
+        </div>
+      );
+    }
     return (
       <div className="border border-slate-200 rounded-[16px] p-4 sm:p-5 space-y-3">
         <div className="flex items-start justify-between gap-3">
@@ -401,6 +429,7 @@ export function QuestionPreview({
           </span>
           <span className="text-[12px] text-slate-400 font-bold shrink-0">{t("studentPreviewModal.pointsSuffix", { points: question.points })}</span>
         </div>
+        {audio}
         <CkeditorHtmlPreview authoredHtml={question.questionContent} />
       </div>
     );
@@ -415,13 +444,18 @@ export function QuestionPreview({
          * render ngay bên dưới với <select>/<input> thật), hiện lại nguyên văn ở đây gây lặp cả đoạn 2
          * lần. Ẩn span nội dung cho riêng WORD_BANK, chỉ giữ số thứ tự.
          */}
-        <p className="text-sm font-normal text-slate-800">
+        <p className="text-sm font-bold text-slate-800">
           {question.questionType !== "WORD_BANK" && !question.groupKey && question.structuredContent?.instruction && (
             <span className="block text-sm italic font-bold text-slate-500 whitespace-pre-line mb-2">{renderRichText(question.structuredContent.instruction)}</span>
           )}
-          <span className="block text-slate-400 text-sm uppercase tracking-wider mb-1">
-            {t("studentPreviewModal.questionNumberPrefix", { number: numberLabel })}
-          </span>
+          {/* Fix bug thật 2026-11-27 (đã xác nhận với người dùng qua ảnh chụp — câu DUY NHẤT của cả Bài,
+              VD ESSAY "Ex. 4", vẫn hiện "Câu 1"/điểm dù modal đã có tiêu đề "Ex. ..." riêng rồi — nhãn
+              số/điểm trở nên thừa) — ẩn CẢ nhãn số lẫn điểm khi hideHeader, không riêng gì WORD_BANK. */}
+          {!hideHeader && (
+            <span className="block text-slate-400 text-sm uppercase tracking-wider mb-1">
+              {t("studentPreviewModal.questionNumberPrefix", { number: numberLabel })}
+            </span>
+          )}
           {question.questionType !== "WORD_BANK" &&
             (isCkeditorHtml(question.questionContent) ? (
               <span className="ck-content block" dangerouslySetInnerHTML={{ __html: question.questionContent }} />
@@ -429,7 +463,9 @@ export function QuestionPreview({
               <span className="whitespace-pre-line">{renderRichText(question.questionContent)}</span>
             ))}
         </p>
-        <span className="text-[12px] text-slate-400 font-bold shrink-0">{t("studentPreviewModal.pointsSuffix", { points: question.points })}</span>
+        {!hideHeader && (
+          <span className="text-[12px] text-slate-400 font-bold shrink-0">{t("studentPreviewModal.pointsSuffix", { points: question.points })}</span>
+        )}
       </div>
 
       {question.skill === "LISTENING" && question.audioUrl && (

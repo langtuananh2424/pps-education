@@ -55,5 +55,12 @@ public record ExerciseQuestionResponse(
          * hạn số ô được tick, mirror ràng buộc "số ô trả lời cố định" của đề giấy IELTS thật — xem
          * Javadoc {@code ExerciseAttemptService#saveAnswer}. {@code null} với mọi loại câu khác.
          */
-        Integer multipleAnswerRequiredCount
+        Integer multipleAnswerRequiredCount,
+        /**
+         * Bổ sung ngoài SDD gốc, đã xác nhận với người dùng 2026-11-28 — nhãn "Phần A/B..." trong 1 Bài
+         * cụ thể (VD "A. Circle the correct option"). MỌI câu cùng 1 Phần mang CHUNG giá trị field này
+         * — FE gom hiển thị thành 1 khung chứa riêng. {@code null} = không thuộc Phần nào, hiển thị
+         * phẳng như trước. Xem Javadoc {@code ExerciseQuestion.partLabel}.
+         */
+        String partLabel
 ) {}

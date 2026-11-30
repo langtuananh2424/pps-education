@@ -36,8 +36,12 @@ public class CkeditorWordBankParser {
         this.sanitizer = sanitizer;
     }
 
-    /** {@code audioUrl}: trích từ widget "Audio" nếu có (đã BÓC khỏi {@code sanitizedHtml}) — xem Javadoc {@link CkeditorHtmlSanitizer#extractAndRemoveAudioSrc}. */
-    public record ParsedWordBank(String sanitizedHtml, List<String> blanks, String audioUrl) {
+    /** {@code audioUrl}: trích từ widget "Audio" nếu có (đã BÓC khỏi {@code sanitizedHtml}) — xem Javadoc {@link CkeditorHtmlSanitizer#extractAndRemoveAudioSrc}.
+     * {@code imageUrl}: ảnh minh hoạ RIÊNG của câu (khác ảnh GV tự chèn tự do bên trong nội dung —
+     * loại WORD_BANK giữ NGUYÊN mọi ảnh tự do trong {@code sanitizedHtml}, chỉ ảnh bọc
+     * {@code .q-question-image} mới bị bóc ra, xem Javadoc {@link CkeditorHtmlSanitizer#extractAndRemoveImageSrc}
+     * — cần cho câu WORD_BANK/FILL_IN_BLANK cũ import từ Excel có cột ảnh RIÊNG, không nhúng trong nội dung). */
+    public record ParsedWordBank(String sanitizedHtml, List<String> blanks, String audioUrl, String imageUrl) {
     }
 
     /**
@@ -55,6 +59,7 @@ public class CkeditorWordBankParser {
 
         Document doc = Jsoup.parseBodyFragment(sanitized);
         String audioUrl = sanitizer.extractAndRemoveAudioSrc(doc);
+        String imageUrl = sanitizer.extractAndRemoveImageSrc(doc);
         List<String> blanks = new ArrayList<>();
         for (Element blankEl : doc.select(".q-blank")) {
             blanks.add(blankEl.attr("data-answer"));
@@ -64,6 +69,6 @@ public class CkeditorWordBankParser {
             throw new IllegalArgumentException("Không tìm thấy ô trống nào trong nội dung — cần ít nhất 1 ô trống (bấm \"Chèn ô trống\" khi soạn).");
         }
 
-        return new ParsedWordBank(doc.body().html(), blanks, audioUrl);
+        return new ParsedWordBank(doc.body().html(), blanks, audioUrl, imageUrl);
     }
 }

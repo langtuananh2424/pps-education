@@ -131,7 +131,8 @@ const MOCK_BASE: Omit<ExerciseQuestionResponse, "questionType" | "questionConten
   groupKey: null,
   sectionId: null,
   displayNumberLabel: null,
-  multipleAnswerRequiredCount: null
+  multipleAnswerRequiredCount: null,
+  partLabel: null
 };
 
 /**

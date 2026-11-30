@@ -970,6 +970,8 @@ export interface AddExerciseQuestionRequest {
   points: number;
   /** V226 (Nghe ép) — bắt buộc với Bài forcedListening, phải bỏ trống với Bài thường. */
   sectionId?: number;
+  /** Bổ sung ngoài SDD gốc, đã xác nhận với người dùng 2026-11-28 — xem Javadoc ExerciseQuestionResponse.partLabel. */
+  partLabel?: string;
 }
 
 /** V226 (Nghe ép) — kết quả import Excel riêng; có errors thì KHÔNG tạo gì (mỗi lỗi ghi số dòng). */
@@ -1062,6 +1064,9 @@ export interface ExerciseQuestionResponse {
   /** Chỉ có ở MULTIPLE_ANSWER: số lượng đáp án đúng — xem Javadoc backend
    * ExerciseQuestionResponse#multipleAnswerRequiredCount (mirror portal/src/features/portal/api.ts). */
   multipleAnswerRequiredCount: number | null;
+  /** Bổ sung ngoài SDD gốc, đã xác nhận với người dùng 2026-11-28 — nhãn "Phần A/B..." trong Bài này;
+   * MỌI câu cùng 1 Phần mang CHUNG giá trị, null = không thuộc Phần nào (hiển thị phẳng như trước). */
+  partLabel: string | null;
 }
 
 export function addExerciseQuestion(exerciseId: number, request: AddExerciseQuestionRequest): Promise<ExerciseQuestionResponse> {
@@ -1098,6 +1103,58 @@ export function removeExerciseQuestions(exerciseId: number, exerciseQuestionIds:
 }
 
 /**
+ * Bổ sung ngoài SDD gốc, đã xác nhận với người dùng 2026-11-17 — gộp N câu (Question.id, KHÔNG phải
+ * exerciseQuestionId) đứng riêng trong Bài thành 1 nhóm "bài nhiều phần" (groupKey "multipart-...") để
+ * dùng được "Sửa cả khung". Chỉ gộp được khi Bài còn DRAFT, không câu nào đã có học sinh làm.
+ */
+export function mergeQuestionsIntoMultipartGroup(exerciseId: number, questionIds: number[]): Promise<QuestionResponse[]> {
+  return apiRequest<QuestionResponse[]>(`/exercises/${exerciseId}/questions/merge-multipart`, {
+    method: "POST",
+    body: JSON.stringify({ questionIds })
+  });
+}
+
+/**
+ * Fix bug thật 2026-11-18, đã xác nhận với người dùng — thay thế hoàn toàn cách cũ "gỡ N câu cũ +
+ * gắn M câu mới" bằng N+M lệnh gọi rời rạc (removeExerciseQuestions + addExerciseQuestion lặp, xem
+ * ExerciseAssignPage.tsx#handleGroupUpdated cũ) — 1 lệnh giữa chừng lỗi (thường do vượt tổng điểm Bài)
+ * để lại trạng thái dở dang, và lần sửa SAU lại gỡ nhầm id đã mất nên kẹt vĩnh viễn. Gọi endpoint
+ * atomic này ngay sau khi nội dung "Sửa cả khung" lưu thành công — không cần truyền id câu cũ nào.
+ *
+ * Fix bug thật 2026-11-27 (đã xác nhận với người dùng qua ảnh chụp) — khi "Sửa cả khung" gộp về ĐÚNG
+ * 1 câu, backend tự bỏ groupKey của câu kết quả (xem Javadoc ExamQuestionService#updateCkeditorMultipartQuestions),
+ * nên endpoint này không còn tự tra lại được câu mới theo groupKey cũ nữa — bắt buộc truyền thẳng
+ * `newQuestionIds` (lấy từ kết quả Lưu vừa trả về, xem handleGroupUpdated).
+ */
+export function reattachExerciseQuestionGroup(
+  exerciseId: number,
+  groupKey: string,
+  newQuestionIds: number[]
+): Promise<ExerciseQuestionResponse[]> {
+  return apiRequest<ExerciseQuestionResponse[]>(`/exercises/${exerciseId}/questions/groups/${encodeURIComponent(groupKey)}/reattach`, {
+    method: "POST",
+    body: JSON.stringify(newQuestionIds)
+  });
+}
+
+/** "Sửa cả khung" — lấy lại N câu của 1 nhóm bài nhiều phần để mở CKE. 404/400 nếu groupKey không hợp lệ hoặc không thuộc đề này. */
+export function loadExamCkeditorMultipartGroup(examId: number, groupKey: string): Promise<QuestionResponse[]> {
+  return apiRequest<QuestionResponse[]>(`/exams/${examId}/questions/groups/${encodeURIComponent(groupKey)}/ckeditor-multipart`);
+}
+
+/** "Sửa cả khung" — lưu trữ N câu cũ, tạo lại M câu mới từ HTML vừa sửa, dùng lại đúng groupKey. 400 nếu có câu đã có học sinh làm. */
+export function updateExamCkeditorMultipartQuestions(
+  examId: number,
+  groupKey: string,
+  request: CreateExamCkeditorGroupQuestionRequest
+): Promise<QuestionResponse[]> {
+  return apiRequest<QuestionResponse[]>(`/exams/${examId}/questions/groups/${encodeURIComponent(groupKey)}/ckeditor-multipart`, {
+    method: "PUT",
+    body: JSON.stringify(request)
+  });
+}
+
+/**
  * Bổ sung ngoài SDD gốc, đã xác nhận với người dùng 2026-08-18 — sửa điểm 1 câu hỏi đã gắn vào Bài.
  * Chỉ sửa được khi Bài còn DRAFT; backend chặn nếu tổng điểm vượt quá exercise.totalPoints.
  */
@@ -1105,6 +1162,46 @@ export function updateExerciseQuestionPoints(exerciseId: number, exerciseQuestio
   return apiRequest<ExerciseQuestionResponse>(`/exercises/${exerciseId}/questions/${exerciseQuestionId}/points`, {
     method: "PUT",
     body: JSON.stringify({ points })
+  });
+}
+
+/**
+ * Bổ sung ngoài SDD gốc, đã xác nhận với người dùng 2026-11-28 — gán/gỡ nhãn "Phần A/B..." cho N câu đã
+ * chọn trong 1 Bài (xem Javadoc ExerciseQuestionResponse.partLabel). `partLabel` null/rỗng = gỡ khỏi
+ * Phần. KHÔNG giới hạn theo trạng thái Bài (khác updateExerciseQuestionPoints/mergeQuestionsIntoMultipartGroup).
+ */
+export function assignExerciseQuestionsToPart(
+  exerciseId: number,
+  exerciseQuestionIds: number[],
+  partLabel: string | null
+): Promise<ExerciseQuestionResponse[]> {
+  return apiRequest<ExerciseQuestionResponse[]>(`/exercises/${exerciseId}/questions/part-label`, {
+    method: "PUT",
+    body: JSON.stringify({ exerciseQuestionIds, partLabel })
+  });
+}
+
+/**
+ * Bổ sung ngoài SDD gốc, đã xác nhận với người dùng 2026-11-28 — tách 1 câu WORD_BANK đã gộp nhiều ô
+ * (VD do migration gộp FILL_IN_BLANK) thành lại N câu WORD_BANK 1-ô riêng biệt, giữ nguyên vị trí/điểm
+ * (chia đều)/Phần trong Bài. Backend tự báo lỗi nếu câu chỉ có 1 ô (không cần tách) hoặc đã có học sinh
+ * làm (khoá an toàn) — xem Javadoc ExerciseService#splitMergedWordBankQuestion.
+ */
+export function splitMergedWordBankQuestion(exerciseId: number, exerciseQuestionId: number): Promise<QuestionResponse[]> {
+  return apiRequest<QuestionResponse[]>(`/exercises/${exerciseId}/questions/${exerciseQuestionId}/split-word-bank`, {
+    method: "POST"
+  });
+}
+
+/**
+ * Bổ sung ngoài SDD gốc, đã xác nhận với người dùng 2026-11-28 — ngược lại splitMergedWordBankQuestion:
+ * gộp N câu WORD_BANK 1-ô đã chọn (đứng riêng, không groupKey, chỉ dùng trong đúng Bài này) thành 1 câu
+ * WORD_BANK N-ô duy nhất. Dùng khi cần 1 "Hộp từ vựng" dùng chung hiện đúng 1 lần cho cả nhóm.
+ */
+export function mergeWordBankQuestionsIntoOne(exerciseId: number, exerciseQuestionIds: number[]): Promise<QuestionResponse> {
+  return apiRequest<QuestionResponse>(`/exercises/${exerciseId}/questions/merge-word-bank`, {
+    method: "POST",
+    body: JSON.stringify({ exerciseQuestionIds })
   });
 }
 

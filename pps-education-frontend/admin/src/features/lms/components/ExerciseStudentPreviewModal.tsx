@@ -26,6 +26,23 @@ function isBlankOnlyContent(content: string | null | undefined): boolean {
   return (content ?? "").replace(/[\d.)_\s]/g, "") === "";
 }
 
+/**
+ * Bổ sung ngoài SDD gốc, đã xác nhận với người dùng 2026-11-18 — câu trắc nghiệm soạn bằng CKE
+ * thường chỉ có 1 đoạn dẫn ĐƠN GIẢN (đúng 1 thẻ <p> duy nhất, không bảng/ảnh/nhiều khối) — GV phản
+ * hồi ép xuống dòng riêng với số câu (giống WORD_BANK nhiều khối) làm đề trông rời rạc, muốn "Câu 1:
+ * Before a school..." liền 1 dòng như câu chữ thường. Bóc đúng 1 lớp <p>...</p> bọc ngoài để ghép
+ * chung 1 dòng với số câu khi nội dung đủ đơn giản (không còn thẻ khối nào khác bên trong) — các dạng
+ * phức tạp hơn (WORD_BANK Box A/B, bảng, nhiều đoạn) vẫn giữ nguyên bố cục xuống dòng cũ, không đụng.
+ */
+function unwrapSimpleInlineHtml(html: string): string | null {
+  const trimmed = html.trim();
+  const match = trimmed.match(/^<p[^>]*>([\s\S]*)<\/p>$/i);
+  if (!match) return null;
+  const inner = match[1];
+  if (/<(p|div|table|ul|ol|img|audio|hr)[\s/>]/i.test(inner)) return null;
+  return inner;
+}
+
 /** Bổ sung 2026-08-28 — chia mảng thành các hàng cố định `size` phần tử, dùng để dựng bảng hộp từ vựng (wordBox). */
 function chunkArray<T>(items: T[], size: number): T[][] {
   const rows: T[][] = [];
@@ -118,7 +135,58 @@ function groupQuestionsByGroupKey(questions: ExerciseQuestionResponse[]): Render
       blocks.push({ type: "single", question: q });
     }
   }
-  return blocks;
+  return mergeSingleQuestionsSharingPassage(blocks);
+}
+
+/**
+ * Fix bug thật 2026-11-28 (đã xác nhận với người dùng qua ảnh chụp — sau khi bỏ `groupKey` khỏi nhóm
+ * "Bảng lưới"/"Lựa chọn trong câu" cũ (xem GridGroupUngrouper, backend) để sửa được bằng CKE, MỖI câu
+ * con hiện thành 1 khung "CÂU N" to, rời rạc, không còn giống đề gốc (1 đoạn văn + danh sách câu/lựa
+ * chọn gọn) — gom lại 2+ câu ĐƠN liền kề cùng CHUNG `referencePassage` thành 1 khối hiển thị DẠNG
+ * GIỐNG grid cũ (tái dùng NGUYÊN {@link GridQuestionGroupPreview}/GridQuestionRowPreview, không cần sửa
+ * gì thêm ở đó). CHỈ gom HIỂN THỊ (groupKey giả tiền tố "__shared-passage-", KHÔNG lưu DB) — từng câu
+ * vẫn độc lập, sửa riêng từng câu qua CKE bình thường, không ảnh hưởng gì ở tầng dữ liệu.
+ *
+ * Câu ĐƠN có referencePassage nhưng KHÔNG có câu liền kề nào cùng đoạn văn (run length 1 — hiếm, group
+ * "grid-"/"cloze-" gốc luôn có ≥2 câu con) thì GIỮ NGUYÊN "single" — ReferencePassageBlock tự hiện ở
+ * chỗ gọi (xem computePassagesToShowForSingleBlocks).
+ */
+function mergeSingleQuestionsSharingPassage(blocks: RenderBlock[]): RenderBlock[] {
+  const result: RenderBlock[] = [];
+  let i = 0;
+  while (i < blocks.length) {
+    const block = blocks[i];
+    if (block.type !== "single" || !block.question.referencePassage) {
+      result.push(block);
+      i++;
+      continue;
+    }
+    let j = i;
+    const passage = block.question.referencePassage;
+    while (j < blocks.length) {
+      const next = blocks[j];
+      if (next.type !== "single" || next.question.referencePassage !== passage) break;
+      j++;
+    }
+    const run = blocks.slice(i, j) as Extract<RenderBlock, { type: "single" }>[];
+    if (run.length >= 2) {
+      const first = run[0].question;
+      result.push({
+        type: "grid",
+        groupKey: `__shared-passage-${first.id}`,
+        referencePassage: first.referencePassage,
+        audioUrl: first.audioUrl,
+        imageUrl: first.imageUrl,
+        wordBox: first.structuredContent?.wordBox ?? null,
+        instruction: first.structuredContent?.instruction ?? null,
+        questions: run.map((b) => b.question)
+      });
+    } else {
+      result.push(run[0]);
+    }
+    i = j;
+  }
+  return result;
 }
 
 /**
@@ -133,6 +201,79 @@ function groupQuestionsByGroupKey(questions: ExerciseQuestionResponse[]): Render
  */
 function computeStartNumbers(blocks: RenderBlock[]): number[] {
   return blocks.map((b) => (b.type === "grid" ? b.questions[0].displayOrder : b.question.displayOrder));
+}
+
+/**
+ * Bổ sung ngoài SDD gốc, đã xác nhận với người dùng 2026-11-28 — câu ĐƠN LẺ (không groupKey, vừa tách
+ * khỏi nhóm "Bảng lưới" cũ) vẫn có thể mang `referencePassage` dùng chung với các câu liền kề (đoạn văn
+ * Tom/Max/Anna...) — mirror ĐÚNG cách `GridQuestionGroupPreview` đang hiện đoạn văn 1 LẦN DUY NHẤT khi
+ * nhiều câu liên tiếp dùng CHUNG referencePassage, áp dụng cho CẢ chuỗi câu phẳng (không chỉ trong 1
+ * khối grid) — trả về Map câu hỏi nào cần hiện đoạn văn ngay TRƯỚC nó.
+ */
+function computePassagesToShowForSingleBlocks(questions: ExerciseQuestionResponse[]): Map<number, string> {
+  const result = new Map<number, string>();
+  let last: string | null = null;
+  for (const q of questions) {
+    if (q.referencePassage && q.referencePassage !== last) {
+      result.set(q.id, q.referencePassage);
+    }
+    if (q.referencePassage) {
+      last = q.referencePassage;
+    }
+  }
+  return result;
+}
+
+/** Mirror JSX đoạn văn tham chiếu của GridQuestionGroupPreview — dùng chung cho cả câu đơn lẻ. */
+function ReferencePassageBlock({ passage }: { passage: string }) {
+  return isCkeditorHtml(passage) ? (
+    <div className="bg-slate-50 rounded-xl p-3 ck-content" dangerouslySetInnerHTML={{ __html: passage }} />
+  ) : (
+    <div className="bg-slate-50 rounded-xl p-3 space-y-2">
+      {parsePassageParagraphs(passage).map((p, i) => (
+        <div key={i} className={p.isSectionBreak ? "pt-2 mt-1 border-t border-slate-200" : undefined}>
+          {p.name && <p className="text-sm font-black text-slate-800">{renderRichText(p.name)}</p>}
+          {p.isTitle || p.isSectionBreak ? (
+            <p className="text-sm font-black text-slate-800 text-center">{renderRichText(p.content)}</p>
+          ) : (
+            <p className="text-sm text-slate-600 whitespace-pre-line">{renderRichText(p.content)}</p>
+          )}
+        </div>
+      ))}
+    </div>
+  );
+}
+
+type PartEntry = { type: "part"; label: string; children: RenderBlock[] } | { type: "flat"; block: RenderBlock };
+
+/**
+ * Bổ sung ngoài SDD gốc, đã xác nhận với người dùng 2026-11-28 — gom MỌI câu LIỀN NHAU cùng chung
+ * `partLabel` (VD "A. Circle the correct option") thành 1 khối "Phần" chứa thật (không phải chỉ 1 dòng
+ * tiêu đề) — mirror ý tưởng groupQuestionsByGroupKey nhưng ở cấp CAO HƠN (1 Phần có thể chứa nhiều
+ * groupKey/câu đơn bên trong). Câu không thuộc Phần nào (`partLabel = null`) vẫn hiển thị phẳng như cũ.
+ * Số thứ tự câu hỏi giữ nguyên `displayOrder` thật, không tính lại theo Phần.
+ */
+function groupByPartLabel(questions: ExerciseQuestionResponse[]): PartEntry[] {
+  const entries: PartEntry[] = [];
+  let i = 0;
+  while (i < questions.length) {
+    const label = questions[i].partLabel;
+    let j = i;
+    while (j < questions.length && questions[j].partLabel === label) j++;
+    const chunk = questions.slice(i, j);
+    if (!label) {
+      // Bổ sung 2026-11-28 (fix bug thật, đã xác nhận với người dùng qua ảnh chụp — đoạn văn tham chiếu
+      // lặp lại giữa các câu của CÙNG 1 groupKey grid/multipart/audio) — PHẢI gom nguyên cả đoạn liền
+      // kề KHÔNG thuộc Phần nào rồi mới chạy groupQuestionsByGroupKey, không được gọi riêng cho TỪNG
+      // câu 1 (trước đây gọi groupQuestionsByGroupKey([questions[i]]) — mảng 1 phần tử luôn tạo ra 1
+      // block "grid" chỉ có 1 câu, phá vỡ việc gom N câu cùng groupKey thành 1 khối duy nhất).
+      groupQuestionsByGroupKey(chunk).forEach((block) => entries.push({ type: "flat", block }));
+    } else {
+      entries.push({ type: "part", label, children: groupQuestionsByGroupKey(chunk) });
+    }
+    i = j;
+  }
+  return entries;
 }
 
 /**
@@ -188,8 +329,8 @@ export default function ExerciseStudentPreviewModal({ exercise, onClose }: Exerc
       .finally(() => setLoading(false));
   }, [exercise.id]);
 
-  const blocks = useMemo(() => groupQuestionsByGroupKey(questions), [questions]);
-  const startNumbers = useMemo(() => computeStartNumbers(blocks), [blocks]);
+  const partEntries = useMemo(() => groupByPartLabel(questions), [questions]);
+  const passagesToShow = useMemo(() => computePassagesToShowForSingleBlocks(questions), [questions]);
 
   return (
     <Modal
@@ -209,13 +350,47 @@ export default function ExerciseStudentPreviewModal({ exercise, onClose }: Exerc
         <p className="text-sm text-slate-400 italic text-center py-6">{t("exercisePreviewModal.empty")}</p>
       ) : (
         <div className="space-y-5 max-h-[70vh] overflow-y-auto pr-1">
-          {blocks.map((block, i) =>
-            block.type === "grid" ? (
-              <GridQuestionGroupPreview key={block.groupKey} block={block} />
-            ) : (
-              <QuestionPreview key={block.question.id} question={block.question} displayNumber={startNumbers[i]} />
-            )
-          )}
+          {partEntries.map((entry, entryIndex) => {
+            if (entry.type === "flat") {
+              const block = entry.block;
+              const startNumber = block.type === "grid" ? block.questions[0].displayOrder : block.question.displayOrder;
+              return block.type === "grid" ? (
+                <GridQuestionGroupPreview key={block.groupKey} block={block} hideHeader={questions.length === 1} />
+              ) : (
+                <React.Fragment key={block.question.id}>
+                  {passagesToShow.has(block.question.id) && <ReferencePassageBlock passage={passagesToShow.get(block.question.id)!} />}
+                  <QuestionPreview
+                    question={block.question}
+                    displayNumber={startNumber}
+                    hideHeader={questions.length === 1}
+                    revealAnswers={false}
+                  />
+                </React.Fragment>
+              );
+            }
+            const childStartNumbers = computeStartNumbers(entry.children);
+            return (
+              <div key={`part-${entryIndex}`} className="space-y-3">
+                <h4 className="text-[15px] font-black text-ink">{entry.label}</h4>
+                <div className="pl-3 border-l-2 border-slate-200 space-y-3">
+                  {entry.children.map((block, i) =>
+                    block.type === "grid" ? (
+                      <GridQuestionGroupPreview key={block.groupKey} block={block} hideHeader={false} />
+                    ) : (
+                      <React.Fragment key={block.question.id}>
+                        {passagesToShow.has(block.question.id) && <ReferencePassageBlock passage={passagesToShow.get(block.question.id)!} />}
+                        <QuestionPreview
+                          question={block.question}
+                          displayNumber={childStartNumbers[i]}
+                          hideHeader={false}
+                        />
+                      </React.Fragment>
+                    )
+                  )}
+                </div>
+              </div>
+            );
+          })}
         </div>
       )}
     </Modal>
@@ -223,7 +398,14 @@ export default function ExerciseStudentPreviewModal({ exercise, onClose }: Exerc
 }
 
 /** Mirror TakeExerciseModal#GridQuestionGroup — "Đọc hiểu — lưới" / "1 audio nhiều câu". */
-function GridQuestionGroupPreview({ block }: { block: Extract<RenderBlock, { type: "grid" }> }) {
+function GridQuestionGroupPreview({
+  block,
+  hideHeader = false
+}: {
+  block: Extract<RenderBlock, { type: "grid" }>;
+  /** Bổ sung 2026-11-27 — xem Javadoc hideHeader ở QuestionPreview.tsx, áp dụng tương tự cho nhóm (groupKey) chỉ còn ĐÚNG 1 câu (VD vừa gộp "Ex. 2" Phần A+B) — bỏ luôn khung viền ngoài, không chỉ nhãn số. */
+  hideHeader?: boolean;
+}) {
   const { t } = useTranslation("lms-question-authoring");
   // Bổ sung 2026-10-19 (đã xác nhận với người dùng — ANH_TRAC_NGHIEM/ANH_DIEN_TU): phân biệt với
   // isDistinctPictureMatchGrid bên dưới — ở ĐÂY cả nhóm dùng CHUNG ĐÚNG 1 ảnh (mirror
@@ -237,28 +419,10 @@ function GridQuestionGroupPreview({ block }: { block: Extract<RenderBlock, { typ
     block.questions.every((q) => q.imageUrl && q.questionType === "FILL_IN_BLANK" && isBlankOnlyContent(q.questionContent));
   let lastPassage: string | null = block.referencePassage ?? null;
   return (
-    <div className="border border-slate-200 rounded-[16px] p-4 sm:p-5 space-y-3">
+    <div className={hideHeader ? "space-y-3" : "border border-slate-200 rounded-[16px] p-4 sm:p-5 space-y-3"}>
       {/* V3 2026-09-04 — xem Javadoc parsePassageParagraphs: mỗi đoạn hiện tên nhân vật thành dòng tiêu
           đề in đậm riêng (khớp đúng hình thức đề giấy gốc), nội dung đoạn tự ngắt dòng theo khung. */}
-      {block.referencePassage && isCkeditorHtml(block.referencePassage) ? (
-        // Đoạn văn tham chiếu của Bảng lưới/Lựa chọn trong câu soạn qua CKEditor5 — HTML đầy đủ
-        // (bảng/ảnh), khác hẳn chữ thường "Tên: nội dung" mà parsePassageParagraphs bên dưới xử lý.
-        <div className="bg-slate-50 rounded-xl p-3 ck-content" dangerouslySetInnerHTML={{ __html: block.referencePassage }} />
-      ) : null}
-      {block.referencePassage && !isCkeditorHtml(block.referencePassage) && (
-        <div className="bg-slate-50 rounded-xl p-3 space-y-2">
-          {parsePassageParagraphs(block.referencePassage).map((p, i) => (
-            <div key={i} className={p.isSectionBreak ? "pt-2 mt-1 border-t border-slate-200" : undefined}>
-              {p.name && <p className="text-sm font-black text-slate-800">{renderRichText(p.name)}</p>}
-              {p.isTitle || p.isSectionBreak ? (
-                <p className="text-sm font-black text-slate-800 text-center">{renderRichText(p.content)}</p>
-              ) : (
-                <p className="text-sm text-slate-600 whitespace-pre-line">{renderRichText(p.content)}</p>
-              )}
-            </div>
-          ))}
-        </div>
-      )}
+      {block.referencePassage && <ReferencePassageBlock passage={block.referencePassage} />}
       {/*
        * Bổ sung 2026-10-19 (đã xác nhận với người dùng — ANH_TRAC_NGHIEM/ANH_DIEN_TU) — ảnh DÙNG CHUNG
        * hiện 1 LẦN DUY NHẤT ở đây (mirror block.referencePassage ở trên), KHÔNG lặp lại trong từng dòng
@@ -353,6 +517,7 @@ function GridQuestionGroupPreview({ block }: { block: Extract<RenderBlock, { typ
                   displayNumber={q.displayOrder}
                   hideImage={isSharedImageGroup}
                   sectionInstruction={sectionInstruction}
+                  hideHeader={hideHeader}
                 />
               </React.Fragment>
             );
@@ -367,7 +532,8 @@ function GridQuestionRowPreview({
   question,
   displayNumber,
   hideImage,
-  sectionInstruction
+  sectionInstruction,
+  hideHeader = false
 }: {
   question: ExerciseQuestionResponse;
   displayNumber: number;
@@ -378,6 +544,8 @@ function GridQuestionRowPreview({
    * (null nếu trùng Hướng dẫn đã hiện ở block hoặc câu liền trước) — dùng làm nguồn DUY NHẤT cho
    * WordBankPreview#instruction bên dưới, xem Javadoc ở chỗ gọi component này. */
   sectionInstruction?: string | null;
+  /** Bổ sung 2026-11-27 — xem Javadoc hideHeader ở QuestionPreview.tsx. */
+  hideHeader?: boolean;
 }) {
   const { t } = useTranslation("lms-question-authoring");
   const isChoiceRow = CHOICE_TYPES.has(question.questionType) && question.choices.length > 0;
@@ -397,24 +565,71 @@ function GridQuestionRowPreview({
   // WordBankPreview bên dưới tự render questionContent làm chính văn bản tương tác (mirror
   // QuestionPreview#WORD_BANK câu đơn lẻ) — hiện lại nguyên văn ở đây sẽ bị lặp cả đoạn 2 lần.
   const hideContentText = isWordBankRow || (hideImage && isBlankOnlyContent(question.questionContent));
-  // Mirror TakeExerciseModal#GridQuestionGroup — phần soạn bằng CKEditor5 trong bài nhiều phần tự mang
-  // tiêu đề + đánh số riêng trong HTML, không gắn thêm số thứ tự của khối.
+  // Sửa lại 2026-11-17, đã xác nhận với người dùng — BỎ quy tắc cũ "bài nhiều phần GV tự gõ số, hệ
+  // thống ẩn số tự động" (gây khó: GV phải tự quản lý số qua đường kẻ ngang). Giờ MỌI câu đều hiện số
+  // tự động (displayOrder), kể cả content là HTML (CKE/đồng bộ dữ liệu cũ) hay chữ thường.
   const isHtmlRow = isCkeditorHtml(question.questionContent);
 
+  // Fix bug thật 2026-11-18 (đã xác nhận với người dùng qua ảnh chụp — câu WORD_BANK trong 1 khối
+  // "grid" (groupKey, VD nhóm "Sửa cả khung"/gộp nhiều câu) mất hẳn nhãn "Câu N"/điểm, dù
+  // QuestionPreview.tsx#câu ĐƠN LẺ ĐÃ hiện đúng nhãn này cho CÙNG trường hợp WORD_BANK+HTML — mirror
+  // lại y hệt nhãn đó ở đây cho nhất quán giữa 2 nơi.
   if (isHtmlRow && isWordBankRow) {
+    // Fix bug thật 2026-11-28 (đã xác nhận với người dùng qua ảnh chụp — mirror ĐÚNG fix ở
+    // QuestionPreview.tsx#câu đơn lẻ) — 2 nhánh return SỚM này bỏ sót audioUrl riêng của câu
+    // (khác audio DÙNG CHUNG cả khối đã hiện ở GridQuestionGroupPreview#block.audioUrl).
+    const audio = question.audioUrl && (
+      // eslint-disable-next-line jsx-a11y/media-has-caption
+      <audio controls src={question.audioUrl} className="w-full" />
+    );
+    if (hideHeader) {
+      return (
+        <div className="space-y-2">
+          {audio}
+          <CkeditorHtmlPreview authoredHtml={question.questionContent} />
+        </div>
+      );
+    }
     return (
-      <div className="py-2.5">
+      <div className="py-2.5 space-y-2">
+        <div className="flex items-start justify-between gap-3">
+          <span className="block text-slate-400 text-xs uppercase tracking-wider">
+            {t("studentPreviewModal.questionNumberPrefix", { number: question.displayNumberLabel ?? displayNumber })}
+          </span>
+          <span className="text-[12px] text-slate-400 font-bold shrink-0">{t("studentPreviewModal.pointsSuffix", { points: question.points })}</span>
+        </div>
+        {audio}
         <CkeditorHtmlPreview authoredHtml={question.questionContent} />
       </div>
     );
   }
 
+  const inlineHtml = isHtmlRow ? unwrapSimpleInlineHtml(question.questionContent) : null;
+
   return (
     <div className="py-2.5 space-y-2">
       {isHtmlRow ? (
-        <span className="ck-content block text-sm text-slate-800" dangerouslySetInnerHTML={{ __html: question.questionContent }} />
+        !hideContentText &&
+        (inlineHtml != null ? (
+          <span className="text-sm text-slate-800">
+            <span className="font-bold text-slate-400 mr-1">
+              {t("studentPreviewModal.questionNumberPrefix", { number: question.displayNumberLabel ?? displayNumber })}
+            </span>
+            <span className="ck-content" dangerouslySetInnerHTML={{ __html: inlineHtml }} />
+          </span>
+        ) : (
+          <div>
+            {/* Nội dung CKE nhiều khối (bảng/ảnh/nhiều đoạn) — không ép chung 1 dòng với số được (vỡ
+                bố cục), mirror ĐÚNG cách QuestionPreview.tsx đang làm: số là 1 dòng nhãn nhỏ riêng,
+                nội dung xuống dòng ngay dưới. */}
+            <span className="block text-slate-400 text-xs uppercase tracking-wider mb-1">
+              {t("studentPreviewModal.questionNumberPrefix", { number: question.displayNumberLabel ?? displayNumber })}
+            </span>
+            <span className="ck-content block text-sm text-slate-800" dangerouslySetInnerHTML={{ __html: question.questionContent }} />
+          </div>
+        ))
       ) : (
-        <span className="text-sm font-normal text-slate-800">
+        <span className="text-sm font-bold text-slate-800">
           {question.displayNumberLabel ?? displayNumber}.{!hideContentText && <> {renderRichText(question.questionContent)}</>}
         </span>
       )}

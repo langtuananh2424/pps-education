@@ -55,4 +55,12 @@ public interface ExerciseAttemptRepository extends JpaRepository<ExerciseAttempt
      * ({@code HomeworkProgressService#grammarProgressLabel}).
      */
     List<ExerciseAttempt> findByExerciseIdInAndStudentIdIn(Collection<Long> exerciseIds, Collection<Long> studentIds);
+
+    /**
+     * Bổ sung 2026-11-18, đã xác nhận với người dùng — migration "gộp FILL_IN_BLANK nhóm cũ sang
+     * WORD_BANK" (xem QuestionBankMigrationService) chỉ được tự động đổi cấu trúc exercise_questions của
+     * 1 Exercise khi Exercise đó CHƯA từng có lượt làm nào (kể cả IN_PROGRESS) — tránh phá lịch sử/điểm
+     * học sinh đã/đang làm dở, dù câu hỏi mới giữ nguyên nội dung/đáp án.
+     */
+    boolean existsByExerciseId(Long exerciseId);
 }

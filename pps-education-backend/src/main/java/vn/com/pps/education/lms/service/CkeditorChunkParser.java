@@ -39,8 +39,9 @@ public class CkeditorChunkParser {
         this.sanitizer = sanitizer;
     }
 
-    /** {@code stemHtml}: HTML còn lại SAU KHI bóc nhóm khối ra — lưu vào {@code Question.content} (hướng dẫn/đoạn văn xung quanh, nếu có). */
-    public record ParsedChunk(String stemHtml, List<String> correctOrder, List<String> displayOrder, String audioUrl) {
+    /** {@code stemHtml}: HTML còn lại SAU KHI bóc nhóm khối ra — lưu vào {@code Question.content} (hướng dẫn/đoạn văn xung quanh, nếu có).
+     * {@code imageUrl}: ảnh minh hoạ riêng của câu — xem Javadoc {@link CkeditorHtmlSanitizer#extractAndRemoveImageSrc}. */
+    public record ParsedChunk(String stemHtml, List<String> correctOrder, List<String> displayOrder, String audioUrl, String imageUrl) {
     }
 
     public ParsedChunk parse(String rawHtml) {
@@ -51,6 +52,7 @@ public class CkeditorChunkParser {
         String sanitized = sanitizer.sanitize(rawHtml);
         Document doc = Jsoup.parseBodyFragment(sanitized);
         String audioUrl = sanitizer.extractAndRemoveAudioSrc(doc);
+        String imageUrl = sanitizer.extractAndRemoveImageSrc(doc);
 
         Elements chunkEls = doc.select(".q-chunk");
         if (chunkEls.isEmpty()) {
@@ -108,7 +110,7 @@ public class CkeditorChunkParser {
         if (container != null) container.remove();
         String stemHtml = doc.body().html().trim();
 
-        return new ParsedChunk(stemHtml, correctOrder, displayOrder, audioUrl);
+        return new ParsedChunk(stemHtml, correctOrder, displayOrder, audioUrl, imageUrl);
     }
 
     private record ChunkEntry(String text, Integer order) {

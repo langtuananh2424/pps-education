@@ -208,9 +208,11 @@ public class QuestionBankService {
         CkeditorWordBankParser.ParsedWordBank parsed = ckeditorWordBankParser.parse(html);
         String resolvedAudioUrl = parsed.audioUrl() != null ? parsed.audioUrl() : audioUrl;
         String resolvedSkill = parsed.audioUrl() != null ? "LISTENING" : skill;
+        // Fix bug thật 2026-11-30, đã xác nhận với người dùng — mirror audio (xem Javadoc buildCkeditorEssayRequest).
+        String resolvedImageUrl = parsed.imageUrl() != null ? parsed.imageUrl() : imageUrl;
         return new CreateQuestionRequest(
                 bankId, Question.QuestionType.WORD_BANK.name(), resolvedSkill, difficulty, parsed.sanitizedHtml(),
-                resolvedAudioUrl, imageUrl, referencePassage, explanation, null, defaultPoints, tags, null,
+                resolvedAudioUrl, resolvedImageUrl, referencePassage, explanation, null, defaultPoints, tags, null,
                 Map.of("blanks", parsed.blanks()), groupKey, displayNumberOverride, tapescript, displayNumberLabel);
     }
 
@@ -237,9 +239,13 @@ public class QuestionBankService {
         CkeditorEssayParser.ParsedEssay parsed = ckeditorEssayParser.parse(html);
         String resolvedAudioUrl = parsed.audioUrl() != null ? parsed.audioUrl() : audioUrl;
         String resolvedSkill = parsed.audioUrl() != null ? "LISTENING" : skill;
+        // Fix bug thật 2026-11-30, đã xác nhận với người dùng — mirror audio: ảnh minh hoạ bọc
+        // `.q-question-image` (nếu GV giữ/xoá lúc sửa CKE) LUÔN thắng param truyền vào (param chỉ còn
+        // ý nghĩa khi TẠO MỚI qua API không đi qua CKE, hoặc chưa từng nhúng ảnh vào tài liệu).
+        String resolvedImageUrl = parsed.imageUrl() != null ? parsed.imageUrl() : imageUrl;
         return new CreateQuestionRequest(
                 bankId, Question.QuestionType.ESSAY.name(), resolvedSkill, difficulty, parsed.sanitizedHtml(),
-                resolvedAudioUrl, imageUrl, referencePassage, explanation, null, defaultPoints, tags, null,
+                resolvedAudioUrl, resolvedImageUrl, referencePassage, explanation, null, defaultPoints, tags, null,
                 null, groupKey, displayNumberOverride, tapescript, displayNumberLabel);
     }
 
@@ -281,9 +287,11 @@ public class QuestionBankService {
         }
         String resolvedAudioUrl = parsed.audioUrl() != null ? parsed.audioUrl() : audioUrl;
         String resolvedSkill = parsed.audioUrl() != null ? "LISTENING" : skill;
+        // Fix bug thật 2026-11-30, đã xác nhận với người dùng — mirror audio (xem Javadoc buildCkeditorEssayRequest).
+        String resolvedImageUrl = parsed.imageUrl() != null ? parsed.imageUrl() : imageUrl;
         return new CreateQuestionRequest(
                 bankId, questionType.name(), resolvedSkill, difficulty, parsed.stemHtml(),
-                resolvedAudioUrl, imageUrl, referencePassage, explanation, null, defaultPoints, tags, choices,
+                resolvedAudioUrl, resolvedImageUrl, referencePassage, explanation, null, defaultPoints, tags, choices,
                 null, groupKey, displayNumberOverride, tapescript, displayNumberLabel);
     }
 
@@ -350,10 +358,12 @@ public class QuestionBankService {
         CkeditorChunkParser.ParsedChunk parsed = ckeditorChunkParser.parse(html);
         String resolvedAudioUrl = parsed.audioUrl() != null ? parsed.audioUrl() : audioUrl;
         String resolvedSkill = parsed.audioUrl() != null ? "LISTENING" : skill;
+        // Fix bug thật 2026-11-30, đã xác nhận với người dùng — mirror audio (xem Javadoc buildCkeditorEssayRequest).
+        String resolvedImageUrl = parsed.imageUrl() != null ? parsed.imageUrl() : imageUrl;
         String content = parsed.stemHtml().isBlank() ? DEFAULT_CHUNK_INSTRUCTION : parsed.stemHtml();
         return new CreateQuestionRequest(
                 bankId, Question.QuestionType.SENTENCE_BUILDING.name(), resolvedSkill, difficulty, content,
-                resolvedAudioUrl, imageUrl, referencePassage, explanation, null, defaultPoints, tags, null,
+                resolvedAudioUrl, resolvedImageUrl, referencePassage, explanation, null, defaultPoints, tags, null,
                 Map.of("chunks", parsed.correctOrder(), "chunkOrder", parsed.displayOrder()), groupKey, displayNumberOverride, tapescript,
                 displayNumberLabel);
     }
@@ -370,22 +380,70 @@ public class QuestionBankService {
         Question.QuestionType type = question.getQuestionType();
         Long bankId = question.getQuestionBank().getId();
         String html = request.html();
+        // Bổ sung ngoài SDD gốc, đã xác nhận với người dùng 2026-11-17 — FILL_IN_BLANK (điền 1 ô, chấm
+        // theo correctAnswerText) về bản chất chỉ là WORD_BANK còn đúng 1 ô trống, khác mỗi UI hiển
+        // thị. Đây là NGOẠI LỆ DUY NHẤT được phép đổi loại khi sửa qua CKE (xem check "đổi loại" ngay
+        // dưới) — học sinh ĐÃ làm thì vẫn bị chặn như mọi lần sửa khác (changesContent trong
+        // updateResolvedQuestion), không có rủi ro riêng gì thêm ngoài rủi ro đổi loại đã xác nhận.
+        boolean isFillInBlankToWordBank = type == Question.QuestionType.FILL_IN_BLANK;
         CreateQuestionRequest built = switch (type) {
-            case WORD_BANK -> buildCkeditorWordBankRequest(bankId, html, null, null, null, null, null, null, null, null, null, null, null, null);
+            case WORD_BANK, FILL_IN_BLANK -> buildCkeditorWordBankRequest(bankId, html, null, null, null, null, null, null, null, null, null, null, null, null);
             case ESSAY -> buildCkeditorEssayRequest(bankId, html, null, null, null, null, null, null, null, null, null, null, null, null);
             case MULTIPLE_CHOICE, MULTIPLE_ANSWER, TRUE_FALSE ->
                     buildCkeditorChoiceRequest(bankId, html, null, null, null, null, null, null, null, null, null, null, null, null);
             case SENTENCE_BUILDING -> buildCkeditorChunkRequest(bankId, html, null, null, null, null, null, null, null, null, null, null, null, null);
             default -> throw new IllegalArgumentException("Loại câu hỏi " + type + " không sửa được bằng khung CKEditor5.");
         };
-        if (!type.name().equals(built.questionType())) {
+        if (!type.name().equals(built.questionType()) && !isFillInBlankToWordBank) {
             throw new IllegalArgumentException("Nội dung sau khi sửa làm câu hỏi đổi loại (" + type + " → " + built.questionType()
                     + ", VD đổi số đáp án đúng từ 1 sang nhiều) — không đổi loại được khi sửa, hãy tạo câu hỏi mới.");
         }
+        Map<String, Object> structuredContent = mergeLegacyStructuredContent(built.structuredContent(), question.getStructuredContent(), type);
+        // Chuyển sang WORD_BANK thì correctAnswerText (field của FILL_IN_BLANK) không còn ý nghĩa gì
+        // nữa (đáp án giờ nằm trong structuredContent.blanks[]) — xoá để tránh dữ liệu chết gây nhầm.
+        String correctAnswerText = isFillInBlankToWordBank ? null : question.getCorrectAnswerText();
+        // UpdateQuestionRequest KHÔNG có field questionType (cố ý — mọi chỗ khác đều cấm đổi loại khi
+        // sửa) — ngoại lệ DUY NHẤT này phải tự set thẳng lên entity, updateResolvedQuestion#save() gọi
+        // ngay sau sẽ lưu luôn cùng giao dịch.
+        if (isFillInBlankToWordBank) {
+            question.setQuestionType(Question.QuestionType.WORD_BANK);
+        }
+        // Fix bug thật 2026-11-30 (đã xác nhận với người dùng qua ảnh chụp — "Sửa cả khung"/Sửa CKE mất
+        // ảnh minh hoạ câu hỏi) — TRƯỚC ĐÂY luôn giữ `question.getImageUrl()` (ảnh cũ) bất kể GV sửa gì
+        // trong CKE, vì content lúc đó chưa từng nhúng lại ảnh nên không có đường đổi/xoá ảnh qua CKE.
+        // Giờ `buildCkeditorEditHtml` (FE) đã nhúng ảnh vào tài liệu sửa (`<img class="q-question-image">`,
+        // mirror audio) và mọi builder ở trên đã bóc lại đúng field này (`built.imageUrl()`) — dùng
+        // THẲNG giá trị đó để GV đổi/xoá ảnh qua CKE có tác dụng thật (xoá thẻ ảnh = ảnh về null, giữ
+        // nguyên thẻ = ảnh không đổi, y hệt cách audio đã hoạt động từ trước).
         return new UpdateQuestionRequest(
-                built.content(), built.audioUrl(), question.getImageUrl(), question.getReferencePassage(),
-                request.explanation(), question.getCorrectAnswerText(), built.structuredContent(), request.defaultPoints(),
+                built.content(), built.audioUrl(), built.imageUrl(), question.getReferencePassage(),
+                request.explanation(), correctAnswerText, structuredContent, request.defaultPoints(),
                 question.getTags(), built.choices(), null, question.getKeyGrammar(), null);
+    }
+
+    /**
+     * Bổ sung ngoài SDD gốc, đã xác nhận với người dùng 2026-11-17 — khi SỬA câu hỏi CŨ (tạo trước khi
+     * có CKE) bằng CKE lần đầu, các builder CKE (buildCkeditorChoiceRequest/ChunkRequest/EssayRequest)
+     * GHI ĐÈ structuredContent thành null/giá trị mới hoàn toàn — nếu dùng thẳng sẽ XOÁ MẤT 2 field
+     * cũ không có đường nhập lại qua CKE: {@code instruction} ("Hướng dẫn" hiện phía trên câu, mọi
+     * loại) và {@code format="form"} (riêng WORD_BANK — đổi hẳn CÁCH CHẤM ĐIỂM sang FormAnswerMatcher,
+     * xem ExerciseAttemptService#isFormAnswerQuestion — mất field này sẽ ÂM THẦM đổi cách chấm, không
+     * chỉ đổi hiển thị). Giữ nguyên 2 field này từ dữ liệu cũ nếu `built` chưa tự có; KHÔNG copy
+     * `blanks`/`wordBankOptions`/`chunks`/`inputMode` vì các field đó đã được thay mới hoàn toàn bằng
+     * đúng nội dung GV vừa sửa trong CKE.
+     */
+    private Map<String, Object> mergeLegacyStructuredContent(Map<String, Object> built, Map<String, Object> old, Question.QuestionType type) {
+        if (old == null || old.isEmpty()) {
+            return built;
+        }
+        Map<String, Object> merged = built == null ? new LinkedHashMap<>() : new LinkedHashMap<>(built);
+        if (!merged.containsKey("instruction") && old.get("instruction") != null) {
+            merged.put("instruction", old.get("instruction"));
+        }
+        if (type == Question.QuestionType.WORD_BANK && "form".equals(old.get("format"))) {
+            merged.put("format", "form");
+        }
+        return merged.isEmpty() ? null : merged;
     }
 
     /**
@@ -397,11 +455,27 @@ public class QuestionBankService {
      */
     List<CreateQuestionRequest> buildCkeditorMultipartRequests(Long bankId, String html, String difficulty,
                                                                String explanation, BigDecimal defaultPoints) {
+        return buildCkeditorMultipartRequests(bankId, html, difficulty, explanation, defaultPoints, null);
+    }
+
+    /**
+     * Bổ sung ngoài SDD gốc, đã xác nhận với người dùng 2026-11-17 — "Sửa cả khung": {@code reuseGroupKey}
+     * khác null khi SỬA 1 nhóm multipart đã có (dùng lại ĐÚNG groupKey cũ thay vì sinh groupKey mới —
+     * giữ nguyên liên kết với các chỗ khác đã biết tới nhóm này), và cho phép CHỈ 1 phần (M có thể = 1
+     * nếu GV xoá bớt gần hết câu trong lúc sửa cả khung) — ràng buộc "tối thiểu 2 phần" chỉ áp dụng khi
+     * TẠO MỚI (reuseGroupKey == null), không áp dụng khi sửa.
+     */
+    List<CreateQuestionRequest> buildCkeditorMultipartRequests(Long bankId, String html, String difficulty,
+                                                               String explanation, BigDecimal defaultPoints,
+                                                               String reuseGroupKey) {
         List<String> parts = splitCkeditorParts(html);
-        if (parts.size() < 2) {
+        if (reuseGroupKey == null && parts.size() < 2) {
             throw new IllegalArgumentException("Cần ít nhất 2 phần ngăn bằng đường kẻ ngang (nút \"—\" trên thanh công cụ).");
         }
-        String groupKey = "multipart-" + System.currentTimeMillis();
+        if (parts.isEmpty()) {
+            throw new IllegalArgumentException("Nội dung trống — cần ít nhất 1 phần có nội dung.");
+        }
+        String groupKey = reuseGroupKey != null ? reuseGroupKey : "multipart-" + System.currentTimeMillis();
         List<CreateQuestionRequest> result = new ArrayList<>();
         for (int i = 0; i < parts.size(); i++) {
             String part = parts.get(i);
@@ -423,11 +497,15 @@ public class QuestionBankService {
                     buildCkeditorGroupRequests(bankId, part, difficulty, explanation, defaultPoints)
                             .forEach(r -> result.add(withGroupKey(r, groupKey)));
                 } else if (hasChoice) {
-                    result.add(buildCkeditorChoiceRequest(bankId, part, null, difficulty, null, null, null, explanation,
-                            defaultPoints, null, groupKey, null, null, null));
+                    for (String subPart : splitPartByGroupBoundary(part, ".q-choice-group")) {
+                        result.add(buildCkeditorChoiceRequest(bankId, subPart, null, difficulty, null, null, null, explanation,
+                                defaultPoints, null, groupKey, null, null, null));
+                    }
                 } else if (hasChunk) {
-                    result.add(buildCkeditorChunkRequest(bankId, part, null, difficulty, null, null, null, explanation,
-                            defaultPoints, null, groupKey, null, null, null));
+                    for (String subPart : splitPartByGroupBoundary(part, ".q-chunk")) {
+                        result.add(buildCkeditorChunkRequest(bankId, subPart, null, difficulty, null, null, null, explanation,
+                                defaultPoints, null, groupKey, null, null, null));
+                    }
                 } else {
                     result.add(buildCkeditorWordBankRequest(bankId, part, null, difficulty, null, null, null, explanation,
                             defaultPoints, null, groupKey, null, null, null));
@@ -437,6 +515,32 @@ public class QuestionBankService {
             }
         }
         return result;
+    }
+
+    /**
+     * Bổ sung ngoài SDD gốc, đã xác nhận với người dùng 2026-11-17 — "Sửa cả khung" (bài nhiều phần):
+     * trước khi tạo lại N câu mới từ HTML vừa sửa, LƯU TRỮ (archive) các câu cũ trong nhóm — mirror
+     * ĐÚNG cách "Ẩn câu hỏi" ở QuestionBankPage.tsx đang làm (gọi lại {@link #updateResolvedQuestion}
+     * với MỌI field giữ NGUYÊN giá trị cũ, chỉ đổi status, để KHÔNG rơi vào nhánh `changesContent`
+     * của khoá bảo vệ — xem Javadoc ở đó). Tách thành 2 lượt: kiểm tra AN TOÀN (không câu nào có
+     * student_answers) cho CẢ NHÓM trước, rồi mới thật sự archive từng câu — tránh archive dở dang
+     * N-1/N câu rồi mới phát hiện câu cuối đã có người làm.
+     */
+    void archiveQuestionsSafely(List<Question> questions, Long actorUserId) {
+        for (Question q : questions) {
+            if (studentAnswerRepository.existsByQuestionId(q.getId())) {
+                throw new QuestionLockedException("error.questionLocked.default", new Object[]{},
+                        "Nhóm câu này đã có học sinh làm câu #" + q.getId() + " — không sửa cả khung được nữa. "
+                                + "Hãy tạo nhóm câu mới rồi lưu trữ (archive) nhóm cũ.");
+            }
+        }
+        for (Question q : questions) {
+            UpdateQuestionRequest archiveRequest = new UpdateQuestionRequest(
+                    q.getContent(), q.getAudioUrl(), q.getImageUrl(), q.getReferencePassage(), q.getExplanation(),
+                    q.getCorrectAnswerText(), q.getStructuredContent(), q.getDefaultPoints(), q.getTags(),
+                    null, "ARCHIVED", q.getKeyGrammar(), null);
+            updateResolvedQuestion(q, archiveRequest, actorUserId);
+        }
     }
 
     /** Tách HTML theo thẻ hr cấp ngoài cùng, bỏ các phần rỗng (VD đường kẻ ở đầu/cuối). */
@@ -455,6 +559,39 @@ public class QuestionBankService {
         return parts;
     }
 
+    /**
+     * Bổ sung ngoài SDD gốc, đã xác nhận với người dùng 2026-11-18 — 1 phần (giữa 2 đường kẻ ngang)
+     * giờ được phép chứa NHIỀU `.q-choice-group`/`.q-chunk` (GV phản hồi: đường kẻ ngang chỉ nên ngăn
+     * giữa các NHÓM LOẠI câu, VD 10 câu trắc nghiệm liên tiếp rồi mới đổi sang loại khác — không cần
+     * kẻ ngang giữa TỪNG câu cùng loại). Tách thành N "tiểu phần", mỗi tiểu phần = đúng 1 nhóm + đoạn
+     * dẫn (stem) đứng NGAY TRƯỚC nó (duyệt node cấp ngoài cùng theo đúng thứ tự tài liệu — mirror cách
+     * {@link #splitCkeditorParts} duyệt theo thẻ hr). KHÔNG đổi gì ở CkeditorChoiceParser/
+     * CkeditorChunkParser — 2 parser vẫn giữ nguyên ràng buộc "đúng 1 nhóm/lần gọi", vì mỗi tiểu phần
+     * trả về CHỈ chứa 1 nhóm (kể cả khi phần gốc chỉ có 1 nhóm — tiểu phần duy nhất = nguyên phần gốc,
+     * không mất/đổi nội dung gì, không có rủi ro hồi quy cho case phổ biến nhất).
+     */
+    private List<String> splitPartByGroupBoundary(String partHtml, String groupSelector) {
+        List<String> subParts = new ArrayList<>();
+        StringBuilder pendingStem = new StringBuilder();
+        for (Node node : Jsoup.parseBodyFragment(partHtml).body().childNodes()) {
+            boolean isBoundary = node instanceof Element el
+                    && (el.is(groupSelector) || !el.select(groupSelector).isEmpty());
+            pendingStem.append(node.outerHtml());
+            if (isBoundary) {
+                subParts.add(pendingStem.toString());
+                pendingStem.setLength(0);
+            }
+        }
+        if (!Jsoup.parseBodyFragment(pendingStem.toString()).body().text().isBlank()) {
+            throw new IllegalArgumentException("Đoạn cuối chưa có Nhóm lựa chọn/Khối sắp xếp đi kèm — "
+                    + "mỗi câu cần 1 đoạn dẫn (có thể để trống) + ĐÚNG 1 nhóm ngay sau đó.");
+        }
+        if (subParts.isEmpty()) {
+            throw new IllegalArgumentException("Không tách được câu nào trong phần này.");
+        }
+        return subParts;
+    }
+
     private void addPartIfNotBlank(List<String> parts, String partHtml) {
         Document doc = Jsoup.parseBodyFragment(partHtml);
         if (!doc.body().text().isBlank() || !doc.select("img, audio, .q-blank, .q-choice-group, .q-chunk, .q-grid, .q-inline-choice").isEmpty()) {
@@ -462,7 +599,13 @@ public class QuestionBankService {
         }
     }
 
-    private CreateQuestionRequest withGroupKey(CreateQuestionRequest r, String groupKey) {
+    /**
+     * Gói hẹp (package-private, không còn `private`) từ 2026-11-27, đã xác nhận với người dùng — dùng
+     * thêm ở {@link ExamQuestionService#updateCkeditorMultipartQuestions} để gán {@code groupKey=null}
+     * khi "Sửa cả khung" rút gọn 1 nhóm xuống còn ĐÚNG 1 câu (xem Javadoc ở đó) — tái dùng nguyên hàm
+     * build record này, không viết lại.
+     */
+    CreateQuestionRequest withGroupKey(CreateQuestionRequest r, String groupKey) {
         return new CreateQuestionRequest(r.questionBankId(), r.questionType(), r.skill(), r.difficulty(), r.content(),
                 r.audioUrl(), r.imageUrl(), r.referencePassage(), r.explanation(), r.correctAnswerText(), r.defaultPoints(),
                 r.tags(), r.choices(), r.structuredContent(), groupKey, r.displayNumberOverride(), r.tapescript(),
