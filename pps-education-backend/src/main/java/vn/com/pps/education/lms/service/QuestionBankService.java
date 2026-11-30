@@ -208,9 +208,11 @@ public class QuestionBankService {
         CkeditorWordBankParser.ParsedWordBank parsed = ckeditorWordBankParser.parse(html);
         String resolvedAudioUrl = parsed.audioUrl() != null ? parsed.audioUrl() : audioUrl;
         String resolvedSkill = parsed.audioUrl() != null ? "LISTENING" : skill;
+        // Fix bug thật 2026-11-30, đã xác nhận với người dùng — mirror audio (xem Javadoc buildCkeditorEssayRequest).
+        String resolvedImageUrl = parsed.imageUrl() != null ? parsed.imageUrl() : imageUrl;
         return new CreateQuestionRequest(
                 bankId, Question.QuestionType.WORD_BANK.name(), resolvedSkill, difficulty, parsed.sanitizedHtml(),
-                resolvedAudioUrl, imageUrl, referencePassage, explanation, null, defaultPoints, tags, null,
+                resolvedAudioUrl, resolvedImageUrl, referencePassage, explanation, null, defaultPoints, tags, null,
                 Map.of("blanks", parsed.blanks()), groupKey, displayNumberOverride, tapescript, displayNumberLabel);
     }
 
@@ -237,9 +239,13 @@ public class QuestionBankService {
         CkeditorEssayParser.ParsedEssay parsed = ckeditorEssayParser.parse(html);
         String resolvedAudioUrl = parsed.audioUrl() != null ? parsed.audioUrl() : audioUrl;
         String resolvedSkill = parsed.audioUrl() != null ? "LISTENING" : skill;
+        // Fix bug thật 2026-11-30, đã xác nhận với người dùng — mirror audio: ảnh minh hoạ bọc
+        // `.q-question-image` (nếu GV giữ/xoá lúc sửa CKE) LUÔN thắng param truyền vào (param chỉ còn
+        // ý nghĩa khi TẠO MỚI qua API không đi qua CKE, hoặc chưa từng nhúng ảnh vào tài liệu).
+        String resolvedImageUrl = parsed.imageUrl() != null ? parsed.imageUrl() : imageUrl;
         return new CreateQuestionRequest(
                 bankId, Question.QuestionType.ESSAY.name(), resolvedSkill, difficulty, parsed.sanitizedHtml(),
-                resolvedAudioUrl, imageUrl, referencePassage, explanation, null, defaultPoints, tags, null,
+                resolvedAudioUrl, resolvedImageUrl, referencePassage, explanation, null, defaultPoints, tags, null,
                 null, groupKey, displayNumberOverride, tapescript, displayNumberLabel);
     }
 
@@ -281,9 +287,11 @@ public class QuestionBankService {
         }
         String resolvedAudioUrl = parsed.audioUrl() != null ? parsed.audioUrl() : audioUrl;
         String resolvedSkill = parsed.audioUrl() != null ? "LISTENING" : skill;
+        // Fix bug thật 2026-11-30, đã xác nhận với người dùng — mirror audio (xem Javadoc buildCkeditorEssayRequest).
+        String resolvedImageUrl = parsed.imageUrl() != null ? parsed.imageUrl() : imageUrl;
         return new CreateQuestionRequest(
                 bankId, questionType.name(), resolvedSkill, difficulty, parsed.stemHtml(),
-                resolvedAudioUrl, imageUrl, referencePassage, explanation, null, defaultPoints, tags, choices,
+                resolvedAudioUrl, resolvedImageUrl, referencePassage, explanation, null, defaultPoints, tags, choices,
                 null, groupKey, displayNumberOverride, tapescript, displayNumberLabel);
     }
 
@@ -350,10 +358,12 @@ public class QuestionBankService {
         CkeditorChunkParser.ParsedChunk parsed = ckeditorChunkParser.parse(html);
         String resolvedAudioUrl = parsed.audioUrl() != null ? parsed.audioUrl() : audioUrl;
         String resolvedSkill = parsed.audioUrl() != null ? "LISTENING" : skill;
+        // Fix bug thật 2026-11-30, đã xác nhận với người dùng — mirror audio (xem Javadoc buildCkeditorEssayRequest).
+        String resolvedImageUrl = parsed.imageUrl() != null ? parsed.imageUrl() : imageUrl;
         String content = parsed.stemHtml().isBlank() ? DEFAULT_CHUNK_INSTRUCTION : parsed.stemHtml();
         return new CreateQuestionRequest(
                 bankId, Question.QuestionType.SENTENCE_BUILDING.name(), resolvedSkill, difficulty, content,
-                resolvedAudioUrl, imageUrl, referencePassage, explanation, null, defaultPoints, tags, null,
+                resolvedAudioUrl, resolvedImageUrl, referencePassage, explanation, null, defaultPoints, tags, null,
                 Map.of("chunks", parsed.correctOrder(), "chunkOrder", parsed.displayOrder()), groupKey, displayNumberOverride, tapescript,
                 displayNumberLabel);
     }
@@ -398,8 +408,15 @@ public class QuestionBankService {
         if (isFillInBlankToWordBank) {
             question.setQuestionType(Question.QuestionType.WORD_BANK);
         }
+        // Fix bug thật 2026-11-30 (đã xác nhận với người dùng qua ảnh chụp — "Sửa cả khung"/Sửa CKE mất
+        // ảnh minh hoạ câu hỏi) — TRƯỚC ĐÂY luôn giữ `question.getImageUrl()` (ảnh cũ) bất kể GV sửa gì
+        // trong CKE, vì content lúc đó chưa từng nhúng lại ảnh nên không có đường đổi/xoá ảnh qua CKE.
+        // Giờ `buildCkeditorEditHtml` (FE) đã nhúng ảnh vào tài liệu sửa (`<img class="q-question-image">`,
+        // mirror audio) và mọi builder ở trên đã bóc lại đúng field này (`built.imageUrl()`) — dùng
+        // THẲNG giá trị đó để GV đổi/xoá ảnh qua CKE có tác dụng thật (xoá thẻ ảnh = ảnh về null, giữ
+        // nguyên thẻ = ảnh không đổi, y hệt cách audio đã hoạt động từ trước).
         return new UpdateQuestionRequest(
-                built.content(), built.audioUrl(), question.getImageUrl(), question.getReferencePassage(),
+                built.content(), built.audioUrl(), built.imageUrl(), question.getReferencePassage(),
                 request.explanation(), correctAnswerText, structuredContent, request.defaultPoints(),
                 question.getTags(), built.choices(), null, question.getKeyGrammar(), null);
     }

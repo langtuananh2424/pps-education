@@ -35,4 +35,13 @@ public class ExerciseQuestion {
 
     @Column(nullable = false, precision = 5, scale = 2)
     private BigDecimal points;
+
+    /**
+     * Bổ sung ngoài SDD gốc, đã xác nhận với người dùng 2026-11-28 — nhãn "Phần A/B..." (VD sách chia
+     * "A. Circle the correct option" / "B. Grammatical Error Correction"). MỌI câu cùng 1 Phần mang
+     * CHUNG giá trị field này (gom hiển thị ở FE, xem ExerciseService#assignQuestionsToPart). NULL =
+     * không thuộc Phần nào, hiển thị phẳng như trước. KHÔNG tham gia logic đếm/sắp xếp displayOrder.
+     */
+    @Column(name = "part_label")
+    private String partLabel;
 }

@@ -125,16 +125,19 @@ export function QuestionImages({ imageUrl, large }: { imageUrl: string; large?: 
   if (urls.length <= 1) {
     // Bổ sung 2026-09-18 — fix bug thật (người dùng báo ảnh "vỡ"/mờ): ảnh câu hỏi thường là icon/clipart
     // nhỏ (VD ~176x284px), max-w-sm (384px) phóng to quá xa kích thước gốc gây vỡ pixel khi w-full kéo
-    // hết chiều rộng modal. Giảm mốc phóng tối đa xuống gần kích thước gốc hơn (mirror max-w-[240px] đã
-    // dùng ở TakeExerciseModal.tsx app học sinh thật).
+    // hết chiều rộng modal.
     // Bổ sung 2026-10-19 (đã xác nhận với người dùng — ANH_TRAC_NGHIEM/ANH_DIEN_TU) — {@code large}: ảnh
     // CHÍNH LÀ đề bài (chụp nguyên trang sách, chữ/bảng cần đọc được), khác hẳn ảnh minh họa nhỏ ở trên —
-    // bỏ giới hạn 240px, chỉ căn theo chiều rộng khung chứa.
+    // bỏ giới hạn, chỉ căn theo chiều rộng khung chứa.
+    // Fix bug thật 2026-11-30 (đã xác nhận với người dùng qua ảnh chụp — icon minh hoạ (VD mặt cười cho
+    // câu "Sắp xếp chữ cái") hiện quá to so với đề giấy gốc) — giảm mốc từ 520px xuống 180px, gần đúng
+    // kích thước icon/clipart thật, nhìn gọn/"xinh" hơn — mirror đổi y hệt ở TakeExerciseModal.tsx app
+    // học sinh thật (2 nơi luôn phải khớp cùng 1 mốc).
     return (
       <img
         src={urls[0] ?? imageUrl}
         alt=""
-        className={large ? "block w-full max-w-[780px] mx-auto rounded-xl border border-slate-200" : "w-full max-w-[520px] rounded-xl border border-slate-200"}
+        className={large ? "block w-full max-w-[780px] mx-auto rounded-xl border border-slate-200" : "w-full max-w-[180px] rounded-xl border border-slate-200"}
       />
     );
   }

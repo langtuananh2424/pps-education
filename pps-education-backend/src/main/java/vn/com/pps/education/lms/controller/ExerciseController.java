@@ -12,11 +12,13 @@ import org.springframework.web.bind.annotation.PutMapping;
 import org.springframework.web.bind.annotation.RequestBody;
 import org.springframework.web.bind.annotation.RestController;
 import vn.com.pps.education.lms.dto.AddExerciseQuestionRequest;
+import vn.com.pps.education.lms.dto.AssignExerciseQuestionsToPartRequest;
 import vn.com.pps.education.lms.dto.CreateExerciseRequest;
 import vn.com.pps.education.lms.dto.ExerciseAssignmentResponse;
 import vn.com.pps.education.lms.dto.ExerciseQuestionResponse;
 import vn.com.pps.education.lms.dto.ExerciseResponse;
 import vn.com.pps.education.lms.dto.MergeQuestionsIntoMultipartGroupRequest;
+import vn.com.pps.education.lms.dto.MergeWordBankQuestionsRequest;
 import vn.com.pps.education.lms.dto.QuestionResponse;
 import vn.com.pps.education.lms.dto.RemoveExerciseQuestionsRequest;
 import vn.com.pps.education.lms.dto.UpdateExerciseQuestionPointsRequest;
@@ -87,6 +89,33 @@ public class ExerciseController {
                                                                           @Valid @RequestBody UpdateExerciseQuestionPointsRequest request,
                                                                           @AuthenticationPrincipal AuthenticatedUser actor) {
         return ResponseEntity.ok(exerciseService.updateQuestionPoints(id, exerciseQuestionId, request, actor.userId()));
+    }
+
+    /** Bổ sung ngoài SDD gốc, đã xác nhận với người dùng 2026-11-28 — gán/gỡ nhãn "Phần A/B..." cho N câu đã chọn, không giới hạn theo trạng thái Bài. */
+    @PreAuthorize("hasPermission(null, 'lms.exercise.update')")
+    @PutMapping("/api/exercises/{id}/questions/part-label")
+    public ResponseEntity<List<ExerciseQuestionResponse>> assignQuestionsToPart(@PathVariable Long id,
+                                                                                 @Valid @RequestBody AssignExerciseQuestionsToPartRequest request,
+                                                                                 @AuthenticationPrincipal AuthenticatedUser actor) {
+        return ResponseEntity.ok(exerciseService.assignQuestionsToPart(id, request, actor.userId()));
+    }
+
+    /** Bổ sung ngoài SDD gốc, đã xác nhận với người dùng 2026-11-28 — tách 1 câu WORD_BANK đã gộp nhiều ô thành lại N câu riêng, xem Javadoc ExerciseService#splitMergedWordBankQuestion. */
+    @PreAuthorize("hasPermission(null, 'lms.exercise.update')")
+    @PostMapping("/api/exercises/{id}/questions/{exerciseQuestionId}/split-word-bank")
+    public ResponseEntity<List<QuestionResponse>> splitMergedWordBankQuestion(@PathVariable Long id,
+                                                                               @PathVariable Long exerciseQuestionId,
+                                                                               @AuthenticationPrincipal AuthenticatedUser actor) {
+        return ResponseEntity.ok(exerciseService.splitMergedWordBankQuestion(id, exerciseQuestionId, actor.userId()));
+    }
+
+    /** Bổ sung ngoài SDD gốc, đã xác nhận với người dùng 2026-11-28 — gộp N câu WORD_BANK 1-ô đã chọn thành 1 câu, xem Javadoc ExerciseService#mergeWordBankQuestionsIntoOne. */
+    @PreAuthorize("hasPermission(null, 'lms.exercise.update')")
+    @PostMapping("/api/exercises/{id}/questions/merge-word-bank")
+    public ResponseEntity<QuestionResponse> mergeWordBankQuestionsIntoOne(@PathVariable Long id,
+                                                                           @Valid @RequestBody MergeWordBankQuestionsRequest request,
+                                                                           @AuthenticationPrincipal AuthenticatedUser actor) {
+        return ResponseEntity.ok(exerciseService.mergeWordBankQuestionsIntoOne(id, request.exerciseQuestionIds(), actor.userId()));
     }
 
     /** Bổ sung ngoài SDD gốc, đã xác nhận với người dùng 2026-07-31 — gỡ câu hỏi khỏi Bài, chỉ khi còn DRAFT. */

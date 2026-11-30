@@ -205,10 +205,38 @@ export default function CkeditorWordBankComposer({
   // ≥2 phần ngăn bằng đường kẻ ngang → bài nhiều phần (mỗi phần 1 loại, học sinh thấy chung 1 khung).
   const partCount = isEditing && !isGroupEditing ? 0 : countCkeditorParts(html);
 
+  /**
+   * Fix bug thật 2026-11-30 (đã xác nhận với người dùng qua ảnh chụp — "Sửa cả khung" nhiều câu
+   * "Khối sắp xếp" nối lại, panel "Gán thứ tự đúng" CHỈ BAO GIỜ gán được đúng câu ĐẦU TIÊN, các câu
+   * sau bấm không có tác dụng) — TRƯỚC ĐÂY hardcode `chunkGroups[0]`, không quan tâm GV đang đặt con
+   * trỏ ở câu nào. Giờ tìm đúng nhóm GẦN VỊ TRÍ CON TRỎ: duyệt mọi khối "chunk" thật trong editor
+   * (document order), lấy khối CUỐI CÙNG đứng TRƯỚC hoặc TẠI vị trí con trỏ hiện tại — khối đó thuộc
+   * nhóm nào thì dùng nhóm đó. Con trỏ đặt trước MỌI khối (VD vẫn ở đầu tài liệu) thì về lại nhóm đầu
+   * tiên như hành vi cũ (hợp lý — chưa chọn gì thì mặc định nhóm đầu).
+   */
+  function findChunkGroupNearSelection(editor: Editor): { group: (typeof chunkGroups)[number] } | null {
+    if (chunkGroups.length === 0) return null;
+    if (chunkGroups.length === 1) return { group: chunkGroups[0] };
+    const allChunks = collectChunksInDocumentOrder(editor);
+    if (allChunks.length === 0) return { group: chunkGroups[0] };
+    const selectionPosition = editor.model.document.selection.getFirstPosition();
+    let currentChunkId: string | null = null;
+    for (const chunk of allChunks) {
+      const chunkPosition = editor.model.createPositionBefore(chunk.element);
+      if (selectionPosition && chunkPosition.isAfter(selectionPosition)) break;
+      currentChunkId = chunk.chunkId;
+    }
+    if (currentChunkId === null) currentChunkId = allChunks[0].chunkId;
+    const group = chunkGroups.find((g) => g.chunks.some((c) => c.chunkId === currentChunkId));
+    return { group: group ?? chunkGroups[0] };
+  }
+
   function openChunkOrderPanel() {
     const editor = editorRef.current;
     if (!editor || chunkGroups.length === 0) return;
-    const group = chunkGroups[0];
+    const found = findChunkGroupNearSelection(editor);
+    if (!found) return;
+    const { group } = found;
     const correctOrder = getCorrectChunkOrder(group);
     setChunkOrderDraft(
       group.chunks.map((chunk) => ({ chunkId: chunk.chunkId, text: chunk.text, order: correctOrder.indexOf(chunk.chunkId) + 1 }))
@@ -216,17 +244,36 @@ export default function CkeditorWordBankComposer({
     setChunkOrderPanelOpen(true);
   }
 
+  /**
+   * Fix bug thật 2026-11-30 (đã xác nhận với người dùng qua Console — `CKEditorError:
+   * attribute-operation-attribute-exists`, panel không đóng, không lưu được gì) — gọi
+   * `writer.setAttribute(key, value, element)` TRỰC TIẾP lên phần tử "chunk" (widget inline) đôi khi
+   * CKEditor5 báo lỗi nội tại (attribute đã tồn tại sẵn, kể cả giá trị `null` — ChunkWidgetPlugin
+   * LUÔN gán attribute "order" ngay từ lúc upcast dù chưa ai cấu hình, không phải để trống hẳn).
+   * Sửa theo đúng khuyến nghị CKE5 cho widget inline: bọc qua {@code writer.createRangeOn(element)}
+   * thay vì truyền thẳng phần tử — tránh nhầm lẫn "set mới" với "đổi giá trị" ở tầng operation nội bộ.
+   * Bỏ qua các lần gán KHÔNG đổi gì (giá trị mới = giá trị cũ) để không tạo operation thừa. Bọc
+   * try/catch — lỗi (nếu còn) vẫn hiện rõ cho GV thay vì "im lặng không đóng panel" như trước.
+   */
   function applyChunkOrderPanel() {
     const editor = editorRef.current;
     if (!editor) return;
     const updates: Record<string, number> = {};
     chunkOrderDraft.forEach((c) => (updates[c.chunkId] = c.order));
     const elements = collectChunksInDocumentOrder(editor);
-    editor.model.change((writer) => {
-      elements.forEach((chunk) => {
-        if (chunk.chunkId in updates) writer.setAttribute("order", updates[chunk.chunkId], chunk.element);
+    try {
+      editor.model.change((writer) => {
+        elements.forEach((chunk) => {
+          if (!(chunk.chunkId in updates)) return;
+          const newOrder = updates[chunk.chunkId];
+          if (chunk.order === newOrder) return;
+          writer.setAttribute("order", newOrder, writer.createRangeOn(chunk.element));
+        });
       });
-    });
+    } catch (err) {
+      setError(err instanceof Error ? `Gán thứ tự đúng thất bại: ${err.message}` : "Gán thứ tự đúng thất bại.");
+      return;
+    }
     setHtml(editor.getData());
     setChunkOrderPanelOpen(false);
   }
@@ -620,6 +667,7 @@ export default function CkeditorWordBankComposer({
             <button
               type="button"
               onClick={openChunkOrderPanel}
+              title={chunkGroups.length > 1 ? "Đặt con trỏ vào ĐÚNG câu (nhóm khối) cần gán trước khi bấm — có nhiều câu Khối sắp xếp trong tài liệu này." : undefined}
               className="flex items-center gap-1.5 text-[13px] font-bold text-slate-600 border border-slate-200 rounded-lg px-2.5 py-1.5 hover:border-brand-red hover:text-brand-red hover:bg-brand-red/5 transition-colors"
             >
               <ListOrdered className="w-3.5 h-3.5" /> Gán thứ tự đúng
@@ -689,6 +737,7 @@ export default function CkeditorWordBankComposer({
         <div className="bg-slate-50 border border-slate-200 rounded-xl p-3 space-y-2">
           <p className="text-[12px] text-slate-500">
             Kéo-thả các khối về ĐÚNG thứ tự của câu hoàn chỉnh (trái → phải). Thứ tự hiển thị cho học sinh vẫn giữ nguyên như bạn đã gõ trong đề — không cần chỉnh nếu 2 thứ tự giống nhau.
+            {chunkGroups.length > 1 && " Đây là đúng nhóm gần vị trí con trỏ của bạn — kiểm tra chữ hiện bên dưới có đúng câu đang cần sửa không trước khi Áp dụng."}
           </p>
           <div className="flex flex-wrap gap-2">
             {chunkOrderDraft.map((c, i) => (

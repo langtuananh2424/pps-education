@@ -970,6 +970,8 @@ export interface AddExerciseQuestionRequest {
   points: number;
   /** V226 (Nghe ép) — bắt buộc với Bài forcedListening, phải bỏ trống với Bài thường. */
   sectionId?: number;
+  /** Bổ sung ngoài SDD gốc, đã xác nhận với người dùng 2026-11-28 — xem Javadoc ExerciseQuestionResponse.partLabel. */
+  partLabel?: string;
 }
 
 /** V226 (Nghe ép) — kết quả import Excel riêng; có errors thì KHÔNG tạo gì (mỗi lỗi ghi số dòng). */
@@ -1062,6 +1064,9 @@ export interface ExerciseQuestionResponse {
   /** Chỉ có ở MULTIPLE_ANSWER: số lượng đáp án đúng — xem Javadoc backend
    * ExerciseQuestionResponse#multipleAnswerRequiredCount (mirror portal/src/features/portal/api.ts). */
   multipleAnswerRequiredCount: number | null;
+  /** Bổ sung ngoài SDD gốc, đã xác nhận với người dùng 2026-11-28 — nhãn "Phần A/B..." trong Bài này;
+   * MỌI câu cùng 1 Phần mang CHUNG giá trị, null = không thuộc Phần nào (hiển thị phẳng như trước). */
+  partLabel: string | null;
 }
 
 export function addExerciseQuestion(exerciseId: number, request: AddExerciseQuestionRequest): Promise<ExerciseQuestionResponse> {
@@ -1157,6 +1162,46 @@ export function updateExerciseQuestionPoints(exerciseId: number, exerciseQuestio
   return apiRequest<ExerciseQuestionResponse>(`/exercises/${exerciseId}/questions/${exerciseQuestionId}/points`, {
     method: "PUT",
     body: JSON.stringify({ points })
+  });
+}
+
+/**
+ * Bổ sung ngoài SDD gốc, đã xác nhận với người dùng 2026-11-28 — gán/gỡ nhãn "Phần A/B..." cho N câu đã
+ * chọn trong 1 Bài (xem Javadoc ExerciseQuestionResponse.partLabel). `partLabel` null/rỗng = gỡ khỏi
+ * Phần. KHÔNG giới hạn theo trạng thái Bài (khác updateExerciseQuestionPoints/mergeQuestionsIntoMultipartGroup).
+ */
+export function assignExerciseQuestionsToPart(
+  exerciseId: number,
+  exerciseQuestionIds: number[],
+  partLabel: string | null
+): Promise<ExerciseQuestionResponse[]> {
+  return apiRequest<ExerciseQuestionResponse[]>(`/exercises/${exerciseId}/questions/part-label`, {
+    method: "PUT",
+    body: JSON.stringify({ exerciseQuestionIds, partLabel })
+  });
+}
+
+/**
+ * Bổ sung ngoài SDD gốc, đã xác nhận với người dùng 2026-11-28 — tách 1 câu WORD_BANK đã gộp nhiều ô
+ * (VD do migration gộp FILL_IN_BLANK) thành lại N câu WORD_BANK 1-ô riêng biệt, giữ nguyên vị trí/điểm
+ * (chia đều)/Phần trong Bài. Backend tự báo lỗi nếu câu chỉ có 1 ô (không cần tách) hoặc đã có học sinh
+ * làm (khoá an toàn) — xem Javadoc ExerciseService#splitMergedWordBankQuestion.
+ */
+export function splitMergedWordBankQuestion(exerciseId: number, exerciseQuestionId: number): Promise<QuestionResponse[]> {
+  return apiRequest<QuestionResponse[]>(`/exercises/${exerciseId}/questions/${exerciseQuestionId}/split-word-bank`, {
+    method: "POST"
+  });
+}
+
+/**
+ * Bổ sung ngoài SDD gốc, đã xác nhận với người dùng 2026-11-28 — ngược lại splitMergedWordBankQuestion:
+ * gộp N câu WORD_BANK 1-ô đã chọn (đứng riêng, không groupKey, chỉ dùng trong đúng Bài này) thành 1 câu
+ * WORD_BANK N-ô duy nhất. Dùng khi cần 1 "Hộp từ vựng" dùng chung hiện đúng 1 lần cho cả nhóm.
+ */
+export function mergeWordBankQuestionsIntoOne(exerciseId: number, exerciseQuestionIds: number[]): Promise<QuestionResponse> {
+  return apiRequest<QuestionResponse>(`/exercises/${exerciseId}/questions/merge-word-bank`, {
+    method: "POST",
+    body: JSON.stringify({ exerciseQuestionIds })
   });
 }
 

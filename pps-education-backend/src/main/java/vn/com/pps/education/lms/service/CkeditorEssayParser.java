@@ -24,8 +24,11 @@ public class CkeditorEssayParser {
         this.sanitizer = sanitizer;
     }
 
-    /** {@code audioUrl}: trích từ widget "Audio" nếu có — xem Javadoc {@link CkeditorHtmlSanitizer#extractAndRemoveAudioSrc}. */
-    public record ParsedEssay(String sanitizedHtml, String audioUrl) {
+    /** {@code audioUrl}: trích từ widget "Audio" nếu có — xem Javadoc {@link CkeditorHtmlSanitizer#extractAndRemoveAudioSrc}.
+     * {@code imageUrl}: ảnh minh hoạ riêng của câu (bọc {@code .q-question-image}, khác ảnh GV chèn tự
+     * do trong đề — loại ESSAY giữ nguyên mọi ảnh tự do khác trong {@code sanitizedHtml}) — xem Javadoc
+     * {@link CkeditorHtmlSanitizer#extractAndRemoveImageSrc}. */
+    public record ParsedEssay(String sanitizedHtml, String audioUrl, String imageUrl) {
     }
 
     public ParsedEssay parse(String rawHtml) {
@@ -36,6 +39,7 @@ public class CkeditorEssayParser {
         String sanitized = sanitizer.sanitize(rawHtml);
         Document doc = Jsoup.parseBodyFragment(sanitized);
         String audioUrl = sanitizer.extractAndRemoveAudioSrc(doc);
+        String imageUrl = sanitizer.extractAndRemoveImageSrc(doc);
 
         if (!doc.select(".q-blank, .q-choice-group, .q-word-bank, .q-chunk, .q-grid, .q-grid-row, .q-inline-choice").isEmpty()) {
             throw new IllegalArgumentException(
@@ -48,6 +52,6 @@ public class CkeditorEssayParser {
             throw new IllegalArgumentException("Chưa nhập đề bài Tự luận — cần ít nhất 1 dòng mô tả yêu cầu viết.");
         }
 
-        return new ParsedEssay(content, audioUrl);
+        return new ParsedEssay(content, audioUrl, imageUrl);
     }
 }

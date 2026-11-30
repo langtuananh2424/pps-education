@@ -93,4 +93,62 @@ public interface QuestionRepository extends JpaRepository<Question, Long> {
                                           @Param("difficulty") Question.Difficulty difficulty,
                                           @Param("level") String level,
                                           Pageable pageable);
+
+    /**
+     * Bổ sung 2026-11-28, đã xác nhận với người dùng — ứng viên chuyển đổi hàng loạt câu CŨ (chữ thường)
+     * sang CKE (xem LegacyQuestionCkeConverter). Lọc thô bằng SQL (status/groupKey/questionType) — điều
+     * kiện CHI TIẾT hơn (content đã là HTML CKE chưa, WORD_BANK/FILL_IN_BLANK khớp dữ liệu hay không) để
+     * ở tầng Java (CkeditorContentBuilder#isConvertible), không viết lại bằng SQL thô (đúng solid.md D).
+     */
+    @Query("""
+            select q from Question q
+            where q.status = :status and q.groupKey is null and q.questionType in :questionTypes
+              and (:curriculumId is null or q.questionBank.curriculum.id = :curriculumId)
+            order by q.id asc
+            """)
+    List<Question> findLegacyCkeConversionCandidates(@Param("status") Question.Status status,
+                                                       @Param("questionTypes") List<Question.QuestionType> questionTypes,
+                                                       @Param("curriculumId") Long curriculumId);
+
+    /**
+     * Bổ sung 2026-11-28, đã xác nhận với người dùng — liệt kê các group "Bảng lưới"/"Lựa chọn trong
+     * câu" (groupKey tiền tố "grid-"/"cloze-") để bỏ groupKey, biến từng câu con thành câu đơn tự mở
+     * CKE được ngay (xem GridGroupUngrouper) — mỗi câu con đã có đủ content/choices/referencePassage
+     * riêng, KHÔNG cần dựng lại nội dung, chỉ null groupKey.
+     */
+    @Query("""
+            select q.groupKey from Question q
+            where q.questionType = :questionType and q.status = :status
+              and q.groupKey like concat(:groupKeyPrefix, '%')
+              and (:curriculumId is null or q.questionBank.curriculum.id = :curriculumId)
+            group by q.groupKey
+            order by min(q.id) asc
+            """)
+    List<String> findDistinctGroupKeysByPrefixAndTypeAndStatus(@Param("questionType") Question.QuestionType questionType,
+                                                                 @Param("groupKeyPrefix") String groupKeyPrefix,
+                                                                 @Param("status") Question.Status status,
+                                                                 @Param("curriculumId") Long curriculumId);
+
+    /**
+     * Fix bug thật 2026-11-28, đã xác nhận với người dùng qua ảnh chụp — tìm câu đã bị
+     * {@code LegacyQuestionCkeConverter} (bản cũ, có bug) lưu nhầm widget `.q-choice-group`/`.q-chunk`
+     * thẳng vào {@code content} (gây lặp đáp án/khối sắp xếp), xem {@code CkeConversionRepairer}.
+     */
+    @Query("""
+            select q from Question q
+            where q.status = :status and q.groupKey is null
+              and q.questionType in :questionTypes
+              and (q.content like '%q-choice-group%' or q.content like '%q-chunk%')
+            order by q.id asc
+            """)
+    List<Question> findBadlyConvertedChoiceOrChunkQuestions(@Param("status") Question.Status status,
+                                                             @Param("questionTypes") List<Question.QuestionType> questionTypes);
+
+    /**
+     * Bổ sung 2026-11-28, đã xác nhận với người dùng qua ảnh chụp — câu SENTENCE_BUILDING cũ (import
+     * trước khi có cơ chế {@code chunkOrder}, xem QuestionImportService dòng ~1020) hiện khối từ random
+     * mỗi lần render thay vì giữ đúng thứ tự xáo trộn GV đã liệt kê sẵn trong content gốc — xem
+     * {@code SentenceBuildingChunkOrderBackfiller}.
+     */
+    List<Question> findByQuestionTypeAndGroupKeyIsNullAndStatus(Question.QuestionType questionType, Question.Status status);
 }

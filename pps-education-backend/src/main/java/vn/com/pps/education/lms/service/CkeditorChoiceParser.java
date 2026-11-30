@@ -40,10 +40,12 @@ public class CkeditorChoiceParser {
 
     /** {@code stemHtml}: HTML còn lại SAU KHI bóc widget Nhóm lựa chọn ra — lưu vào {@code Question.content}.
      * {@code audioUrl}: trích từ widget "Audio" nếu có — xem Javadoc {@link CkeditorHtmlSanitizer#extractAndRemoveAudioSrc}.
+     * {@code imageUrl}: ảnh minh hoạ RIÊNG của câu (khác ảnh bên trong {@code .q-choice-option}, đó là
+     * ảnh của TỪNG lựa chọn) — xem Javadoc {@link CkeditorHtmlSanitizer#extractAndRemoveImageSrc}.
      * {@code trueFalse}: GV chèn qua nút "Chèn Đúng/Sai" riêng (bổ sung 2026-11-15, đã xác nhận với
      * người dùng) — map sang {@code QuestionType.TRUE_FALSE} thay vì suy luận MULTIPLE_CHOICE/
      * MULTIPLE_ANSWER như nhóm lựa chọn thường (xem QuestionBankService#buildCkeditorChoiceRequest). */
-    public record ParsedChoice(String stemHtml, boolean multipleAnswer, boolean trueFalse, List<ParsedChoiceOption> options, String audioUrl) {
+    public record ParsedChoice(String stemHtml, boolean multipleAnswer, boolean trueFalse, List<ParsedChoiceOption> options, String audioUrl, String imageUrl) {
     }
 
     public ParsedChoice parse(String rawHtml) {
@@ -54,6 +56,7 @@ public class CkeditorChoiceParser {
         String sanitized = sanitizer.sanitize(rawHtml);
         Document doc = Jsoup.parseBodyFragment(sanitized);
         String audioUrl = sanitizer.extractAndRemoveAudioSrc(doc);
+        String questionImageUrl = sanitizer.extractAndRemoveImageSrc(doc);
 
         Elements groups = doc.select(".q-choice-group");
         if (groups.isEmpty()) {
@@ -98,6 +101,6 @@ public class CkeditorChoiceParser {
             throw new IllegalArgumentException("Chưa nhập đoạn dẫn/câu hỏi (phần chữ ngoài nhóm lựa chọn) — cần ít nhất 1 dòng, VD \"Chọn đáp án đúng:\".");
         }
 
-        return new ParsedChoice(stemHtml, correctCount >= 2, trueFalse, options, audioUrl);
+        return new ParsedChoice(stemHtml, correctCount >= 2, trueFalse, options, audioUrl, questionImageUrl);
     }
 }
