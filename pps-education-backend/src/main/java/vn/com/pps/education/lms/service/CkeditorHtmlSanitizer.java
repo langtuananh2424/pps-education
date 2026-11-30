@@ -56,4 +56,24 @@ public class CkeditorHtmlSanitizer {
         audio.remove();
         return src.isBlank() ? null : src;
     }
+
+    /**
+     * Bổ sung ngoài SDD gốc, đã xác nhận với người dùng 2026-11-30 (fix bug thật — "Sửa cả khung"/Sửa
+     * CKE không nhúng lại ảnh minh hoạ câu hỏi vào tài liệu sửa, Lưu xong mất ảnh) — mirror ĐÚNG
+     * {@link #extractAndRemoveAudioSrc}: ảnh minh hoạ RIÊNG của câu (khác hẳn ảnh bên trong
+     * {@code .q-choice-option} — đó là ảnh của TỪNG lựa chọn, không phải ảnh minh hoạ câu) được bọc
+     * trong {@code <img class="q-question-image">} khi dựng tài liệu sửa (xem
+     * {@code blankParser.ts#buildCkeditorEditHtml}), ở đây trích {@code src} rồi BÓC khỏi content —
+     * URL đã có field riêng {@code Question.imageUrl}, giữ nguyên thẻ sẽ hiện ảnh 2 lần (1 lần ở
+     * content, 1 lần ở {@code QuestionImages} đọc field riêng). Selector CHỈ khớp đúng class này — KHÔNG
+     * động tới {@code <img>} nằm trong {@code .q-choice-option} (ảnh của từng lựa chọn, xử lý riêng ở
+     * {@link CkeditorChoiceParser}).
+     */
+    public String extractAndRemoveImageSrc(Document doc) {
+        Element image = doc.selectFirst("img.q-question-image");
+        if (image == null) return null;
+        String src = image.attr("src");
+        image.remove();
+        return src.isBlank() ? null : src;
+    }
 }

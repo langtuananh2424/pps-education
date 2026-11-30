@@ -45,7 +45,14 @@ class InsertChunkCommand extends Command {
 
     editor.model.change((writer) => {
       writer.remove(range);
-      const chunk = writer.createElement("chunk", { chunkId: generateChunkId(), text, order: null });
+      // Fix bug thật 2026-11-30 (đã xác nhận với người dùng qua Console — CKEditorError
+      // "attribute-operation-attribute-exists") — KHÔNG đặt `order: null` ngay từ lúc tạo: CKEditor5
+      // coi attribute LƯU GIÁ TRỊ `null` là "ĐÃ TỒN TẠI" (khác hẳn "chưa từng có"), khiến
+      // `writer.setAttribute` sau này (panel "Gán thứ tự đúng") LUÔN ném lỗi vì engine hiểu nhầm
+      // thao tác "set mới" trong khi key đã có sẵn (dù giá trị null). Để KHÔNG set key "order" ở đây
+      // (attribute THẬT SỰ vắng mặt, `hasAttribute("order")` trả `false`) — mirror đúng cách downcast
+      // đã làm (chỉ thêm "data-order" khi có số thật, xem converters bên dưới).
+      const chunk = writer.createElement("chunk", { chunkId: generateChunkId(), text });
       editor.model.insertContent(chunk, range.start);
     });
   }
@@ -116,10 +123,12 @@ export default class ChunkWidgetPlugin extends Plugin {
       view: { name: "span", classes: "q-chunk" },
       model: (viewElement, { writer }) => {
         const orderAttr = viewElement.getAttribute("data-order");
+        // Fix bug thật 2026-11-30 — mirror InsertChunkCommand: KHÔNG set key "order" khi không có
+        // data-order thật (xem Javadoc ở đó) — chỉ thêm key khi có số thật.
         return writer.createElement("chunk", {
           chunkId: viewElement.getAttribute("data-chunk-id") || generateChunkId(),
           text: viewElement.getChild(0)?.is("$text") ? (viewElement.getChild(0) as any).data : "",
-          order: orderAttr ? Number(orderAttr) : null
+          ...(orderAttr ? { order: Number(orderAttr) } : {})
         });
       }
     });

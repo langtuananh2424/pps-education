@@ -281,9 +281,21 @@ function escapeInlineText(text: string): string {
  * Dựng lại HTML có widget từ câu hỏi đã lưu — ngược với các parser backend: Nhóm lựa chọn/Khối sắp
  * xếp/Audio đã bị BÓC khỏi content lúc tạo (sang choices[]/structuredContent/audioUrl) nên phải ghép
  * lại; Ô trống/Hộp từ vựng/Tự luận giữ nguyên HTML trong content.
+ *
+ * Fix bug thật 2026-11-30 (đã xác nhận với người dùng qua ảnh chụp — "Sửa cả khung" không hiện ảnh
+ * minh hoạ câu hỏi, Lưu xong mất ảnh) — trước đây chỉ nhúng lại `audio`, bỏ sót hẳn `imageUrl` (field
+ * RIÊNG của Question, khác ảnh bên trong `.q-choice-option`). Bọc `<img class="q-question-image">` để
+ * backend (CkeditorHtmlSanitizer#extractAndRemoveImageSrc, gọi từ CkeditorChoiceParser/ChunkParser/
+ * WordBankParser/EssayParser) nhận diện ĐÚNG đây là ảnh minh hoạ của câu (không phải ảnh lựa chọn) để
+ * bóc lại khi Lưu — mirror 1:1 cách `audio` đã hoạt động từ trước (giữ nguyên thẻ = ảnh không đổi, GV
+ * xoá thẻ = ảnh về null, y hệt audio).
  */
 export function buildCkeditorEditHtml(q: QuestionResponse): string {
-  const audio = q.audioUrl ? `<audio controls="controls" src="${escapeHtml(q.audioUrl)}"></audio>` : "";
+  // "audio" giữ tên cũ (dùng nguyên văn ở mọi case bên dưới) nhưng giờ gộp CẢ audio lẫn ảnh minh hoạ —
+  // 2 field media đơn giản, luôn đặt ở ĐẦU tài liệu, không cần tách riêng theo từng case.
+  const audio =
+    (q.audioUrl ? `<audio controls="controls" src="${escapeHtml(q.audioUrl)}"></audio>` : "") +
+    (q.imageUrl ? `<img class="q-question-image" src="${escapeHtml(q.imageUrl)}">` : "");
   switch (q.questionType) {
     case "MULTIPLE_CHOICE":
     case "MULTIPLE_ANSWER":

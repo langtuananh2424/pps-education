@@ -17,26 +17,36 @@
  * Fix bug thật 2026-11-28 (đã xác nhận với người dùng qua ảnh chụp) — bảng (<table>) GV tự chèn qua
  * CKE mất hẳn viền ở màn "Xem trước (dạng học sinh)" (ExerciseStudentPreviewModal.tsx/QuestionPreview.tsx),
  * dù vẫn hiện viền bình thường NGAY TRONG khung soạn "Sửa cả khung". Nguyên nhân CÙNG GỐC với fix
- * padding/margin ở trên — Tailwind Preflight reset `border-width: 0` cho MỌI thẻ (kể cả table/td/th),
- * đè lên style gốc của gói `ckeditor5-content.css` tuỳ thứ tự nạp CSS thực tế trên từng trang. Định
- * nghĩa lại rõ viền cho bảng trong nội dung CKE (`.ck-content`), không phụ thuộc gói ngoài nữa.
+ * padding/margin ở trên — Tailwind Preflight reset `border-width: 0` cho MỌI thẻ (kể cả table/td/th).
+ * Định nghĩa lại rõ viền MẶC ĐỊNH cho bảng trong nội dung CKE (`.ck-content`), không phụ thuộc gói
+ * ngoài nữa — KHÔNG dùng `!important` cho chính thuộc tính `border` (xem fix 2026-11-30 bên dưới).
+ *
+ * Fix bug thật 2026-11-30 (đã xác nhận với người dùng qua ảnh chụp — cần DESIGN bảng xong BỎ viền cho
+ * 1 số bài, giống bố cục sách gốc không kẻ bảng) — bản 2026-11-28 ở trên dùng `border: ... !important`,
+ * khiến GV bấm "Thuộc tính bảng"/"Thuộc tính ô" (TableProperties/TableCellProperties, đã bật sẵn trong
+ * toolbar, xem CkeditorWordBankComposer.tsx) chọn "Kiểu viền: Không" KHÔNG có tác dụng — CKE ghi style
+ * inline KHÔNG có `!important` lên chính thẻ, mà `!important` ở rule ngoài LUÔN thắng style inline
+ * KHÔNG `!important`, bất kể độ ưu tiên selector (nhận định "style inline thắng vì độ ưu tiên cao hơn"
+ * ở bản cũ là SAI — đã tự kiểm chứng lại đúng theo CSS Cascade: importance xét TRƯỚC specificity). Bỏ
+ * `!important` khỏi `border` — mặc định vẫn khớp đúng specificity cao hơn selector `*` không-important
+ * của Tailwind Preflight (class + 2 thẻ > universal selector) nên vẫn tự có viền khi GV CHƯA tự chỉnh
+ * gì, nhưng giờ GV chỉnh viền qua Thuộc tính bảng/ô thì thắng đúng như kỳ vọng.
  */
 .ck-content table {
-  border-collapse: collapse !important;
+  border-collapse: collapse;
 }
 .ck-content table td,
 .ck-content table th {
-  border: 1px solid #c4c4c4 !important;
+  border: 1px solid #c4c4c4;
   /* Mặc định căn giữa dọc — trình duyệt mặc định "baseline", lệch xấu khi 1 ô nhiều dòng còn ô cạnh
-     1 dòng. GV vẫn tự chỉnh riêng từng ô qua nút "Thuộc tính ô" của CKE nếu muốn khác (style inline
-     GV đặt sẽ ghi đè rule này vì độ ưu tiên cao hơn selector class). */
+     1 dòng. */
   vertical-align: middle;
   /* Bổ sung 2026-11-28, đã xác nhận với người dùng — không có padding thì chữ sát luôn vào viền ô,
      nhìn chật/khó đọc. */
   padding: 8px 12px;
 }
 .ck-content table th {
-  background-color: #f4f4f4 !important;
+  background-color: #f4f4f4;
   font-weight: bold;
 }
 /* Fix bug thật 2026-11-28 (đã xác nhận với người dùng, tự check DevTools) — <p> mặc định có
@@ -56,6 +66,20 @@
 .ck-content h2,
 .ck-content h3 {
   margin: 0.5em 0 !important;
+}
+
+/*
+ * Bổ sung 2026-11-30, đã xác nhận với người dùng — ảnh minh hoạ câu hỏi (`<img class="q-question-image">`,
+ * xem Javadoc buildCkeditorEditHtml#blankParser.ts) nhúng vào ĐẦU tài liệu lúc mở sửa CKE/"Sửa cả
+ * khung" — không giới hạn cỡ sẽ hiện nguyên kích thước gốc (icon/clipart thường rất nhỏ nhưng ảnh chụp
+ * trang sách có thể rất lớn), định cỡ gọn, khớp mốc 180px đã dùng ở màn "Xem trước" (QuestionPreview.tsx).
+ */
+.ck-content img.q-question-image {
+  display: block;
+  max-width: 180px;
+  border-radius: 12px;
+  border: 1px solid #e2e8f0;
+  margin-bottom: 0.5em;
 }
 
 /* Widget "Hộp từ vựng" — viền + chia lưới nhiều cột. */
